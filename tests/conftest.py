@@ -15,7 +15,8 @@ os.environ.pop("ALERT_WEBHOOK_URL", None)  # errors that tests provoke must not 
 
 from core import config
 
-config.STOCK_LIST_CACHE = os.path.join(_TEST_DATA_DIR.name, "stock_list_cache.json")
+_STOCK_LIST_CACHE = os.path.join(_TEST_DATA_DIR.name, "stock_list_cache.json")
+config.STOCK_LIST_CACHE = _STOCK_LIST_CACHE
 
 # Provide lightweight twstock stub for test environments without full parser deps.
 if "twstock" not in sys.modules:
@@ -112,6 +113,12 @@ def network_attempts(request, monkeypatch):
             "Mock the source, or mark the test `integration`.",
             pytrace=False,
         )
+
+
+@pytest.fixture(autouse=True)
+def stock_list_cache(monkeypatch):
+    """Set again for each test: a test that reloads core.config resets it to the repository's file."""
+    monkeypatch.setattr(config, "STOCK_LIST_CACHE", _STOCK_LIST_CACHE)
 
 
 @pytest.fixture(autouse=True)
