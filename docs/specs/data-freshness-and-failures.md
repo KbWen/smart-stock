@@ -63,6 +63,8 @@ Backtest and comparison
     `error_code`: `no_model`, `no_stocks`, `no_data`, `no_picks` or `bad_parameters`. The UI shows the
     reason instead of numbers. The strategy comparison does the same per strategy.
 17. The candidate pool is drawn from stocks that have stored prices, not from the whole market list.
+    A model's benchmark records this pool. Benchmarks from before this rule were measured on another
+    pool: rotation keeps those models and does not rank them.
 18. A version that was asked for by name is the version that is used. When its file is missing, the answer
     says so; no other model takes its place. Testing an old version does not change the active one.
 19. Changing the parameters starts one run after the last change, not one per step. While results do not
@@ -104,3 +106,13 @@ Stock list
 - Should `GET /api/v4/meta` return `null` instead of zeros for a ticker it knows nothing about? Default: no, the
   frozen `meta-service-tests.md` says zeros; no page shows such a ticker.
 - When is a day's bar final? Default: 14:00 Taiwan time, half an hour after the close.
+
+## Domain Decisions
+
+- **[DECISION]** Stored data has two dates, the last price bar and the calculation. Only the first says
+  whether the data is old; a recalculation of old prices does not make them new.
+- **[DECISION]** A failure has its own shape in the API (`error`, `error_code`, `503`) and never travels as
+  a zero or an empty list, because the reader cannot tell those from a real result.
+- **[CONSTRAINT]** A named model version is answered by that version or not at all.
+- **[TRADEOFF]** Backtest numbers from before 2026-12-24 cannot be compared with later ones, because the
+  candidate pool changed. A pool without prices measured almost nothing.
