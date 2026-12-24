@@ -4,6 +4,7 @@ import { Activity, AlertTriangle, Cpu, Database, Info, ShieldAlert, Thermometer 
 import Tooltip from '../components/Tooltip'
 import { useCachedApi } from '../hooks/useCachedApi'
 import type { MarketStatus } from '../hooks/useDashboardData'
+import { formatNumber } from '../lib/format'
 import { BREADTH_COLOR, BREADTH_LABEL, BREADTH_TOOLTIP, breadthOf } from '../lib/breadth'
 
 const MarketRiskHistoryChart = lazy(() => import('../components/charts/MarketRiskHistoryChart'))
@@ -35,6 +36,9 @@ const MarketRisk: React.FC = () => {
         return <div className="p-6 text-center text-dark-muted">目前無市場資料。</div>
     }
 
+    // Shares of zero stocks are not 0%: without scanned stocks there is nothing to measure.
+    const scanned = data.total_stocks > 0 ? data : null
+
     return (
         <div className="space-y-6">
             <h2 className="mb-4 flex items-center gap-2 text-2xl font-bold text-white">
@@ -52,11 +56,11 @@ const MarketRisk: React.FC = () => {
                     </div>
                     <div className="flex flex-1 flex-col items-center justify-center">
                         <div className="mb-4 text-6xl font-black">
-                            <span className="text-sniper-green">{data.bull_ratio.toFixed(1)}</span>
-                            <span className="text-3xl text-dark-muted">%</span>
+                            <span className="text-sniper-green">{formatNumber(scanned?.bull_ratio)}</span>
+                            {scanned?.bull_ratio != null && <span className="text-3xl text-dark-muted">%</span>}
                         </div>
-                        <div className="mt-6 flex h-4 w-full overflow-hidden rounded-full bg-red-500/20">
-                            <div className="h-full bg-sniper-green transition-all duration-1000" style={{ width: `${data.bull_ratio}%` }} />
+                        <div className={`mt-6 flex h-4 w-full overflow-hidden rounded-full ${scanned?.bull_ratio == null ? 'bg-dark-border/30' : 'bg-red-500/20'}`}>
+                            <div className="h-full bg-sniper-green transition-all duration-1000" style={{ width: `${scanned?.bull_ratio ?? 0}%` }} />
                         </div>
                     </div>
                 </div>
@@ -72,7 +76,7 @@ const MarketRisk: React.FC = () => {
                         <div className="rounded-lg border border-dark-border bg-dark-bg/30 p-4">
                             <Thermometer className="mb-2 text-sniper-green" size={20} />
                             <div className="text-sm text-dark-muted">市場溫度</div>
-                            <div className="text-2xl font-bold text-white">{data.market_temp.toFixed(1)}</div>
+                            <div className="text-2xl font-bold text-white">{formatNumber(scanned?.market_temp)}</div>
                         </div>
                         <div className="rounded-lg border border-dark-border bg-dark-bg/30 p-4">
                             <ShieldAlert className={`mb-2 ${riskColorClass}`} size={20} />
@@ -86,7 +90,7 @@ const MarketRisk: React.FC = () => {
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                 <div className="rounded-xl border border-dark-border bg-dark-card p-4">
                     <div className="mb-1 flex items-center gap-2 text-dark-muted"><Cpu size={16} /> AI 情緒指數</div>
-                    <p className="text-2xl font-bold text-sniper-gold">{data.ai_sentiment.toFixed(1)}%</p>
+                    <p className="text-2xl font-bold text-sniper-gold">{formatNumber(scanned?.ai_sentiment)}{scanned?.ai_sentiment != null && '%'}</p>
                 </div>
                 <div className="rounded-xl border border-dark-border bg-dark-card p-4">
                     <div className="mb-1 flex items-center gap-2 text-dark-muted"><Database size={16} /> 掃描數量</div>

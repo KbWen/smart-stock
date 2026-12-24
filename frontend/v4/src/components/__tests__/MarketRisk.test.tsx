@@ -67,4 +67,19 @@ describe('MarketRisk — honest data states', () => {
         render(<MarketRisk />)
         expect(screen.getByText('58.5')).toBeInTheDocument()
     })
+
+    // docs/specs/data-freshness-and-failures.md rule 11
+    it('shows a dash instead of 0.0% when no stock has an AI probability', () => {
+        mockUseCachedApi.mockReturnValue({
+            data: { ...REAL_MARKET, ai_sentiment: null },
+            loading: false,
+            error: null,
+            isPlaceholder: false,
+            refetch: vi.fn(),
+        })
+        render(<MarketRisk />)
+        const card = screen.getByText('AI 情緒指數').parentElement!
+        expect(card).toHaveTextContent(/—$/)
+        expect(screen.queryByText('0.0%')).not.toBeInTheDocument()
+    })
 })
