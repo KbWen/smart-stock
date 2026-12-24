@@ -1,5 +1,6 @@
 from core.logger import setup_logger
-from core.data import get_db_connection
+from core.utils import to_ai_percent
+from core.data import get_db_connection, get_display_model_version, get_price_date
 
 logger = setup_logger(__name__)
 
@@ -8,27 +9,23 @@ def get_market_status():
     Derives market insights purely from existing stock_scores.
     No new data sources.
 
-    Uses SQL aggregates instead of loading the full table into Pandas, and
-    selects the model_version with the most records (same strategy as
-    get_top_scores_from_db) to keep market status and candidate list in sync.
+    Uses SQL aggregates instead of loading the full table into Pandas, and the
+    model version of get_display_model_version, as the candidate list does.
+    ``ai_sentiment`` is None when no stock has an AI probability.
     """
     conn = get_db_connection()
     try:
-        # Use the most-represented model version so market status aligns with
-        # the candidate list (which also picks by record count, not recency).
-        mv_row = conn.execute(
-            "SELECT model_version FROM stock_scores "
-            "GROUP BY model_version ORDER BY count(*) DESC LIMIT 1"
-        ).fetchone()
-        if not mv_row:
+        price_date = get_price_date(conn)
+        model_version = get_display_model_version(conn)
+        if model_version is None:
             return {
                 "bull_ratio": 0,
                 "market_temp": 0,
-                "ai_sentiment": 0,
+                "ai_sentiment": None,
                 "breadth_level": "UNKNOWN",
                 "total_stocks": 0,
+                "price_date": price_date,
             }
-        model_version = mv_row[0]
 
         # Aggregate metrics in SQL — avoids loading ~1000 rows into Python.
         agg = conn.execute(
@@ -50,19 +47,10 @@ def get_market_status():
             (model_version, model_version, model_version),
         ).fetchone()
 
-        total_stocks = agg[0] or 0
-        if total_stocks == 0:
-            return {
-                "bull_ratio": 0,
-                "market_temp": 0,
-                "ai_sentiment": 0,
-                "breadth_level": "UNKNOWN",
-                "total_stocks": 0,
-            }
-
+        total_stocks = agg[0]
         bull_count = agg[1] or 0
         market_temp = agg[2] or 0.0
-        ai_sentiment = agg[3] or 0.0
+        ai_sentiment = agg[3]
         bull_ratio = bull_count / total_stocks
 
         # Market BREADTH, not risk. This is purely the share of tracked tickers whose trend score
@@ -79,9 +67,10 @@ def get_market_status():
         return {
             "bull_ratio": round(bull_ratio * 100, 1),
             "market_temp": round(market_temp, 1),
-            "ai_sentiment": round(ai_sentiment * 100, 1),
+            "ai_sentiment": to_ai_percent(ai_sentiment),
             "breadth_level": breadth_level,
             "total_stocks": total_stocks,
+            "price_date": price_date,
         }
 
     finally:
@@ -112,7 +101,7 @@ def save_market_history(status):
         "timestamp": datetime.now().strftime("%Y-%m-%d"),
         "bull_ratio": status.get("bull_ratio", 0),
         "market_temp": status.get("market_temp", 0),
-        "ai_sentiment": status.get("ai_sentiment", 0)
+        "ai_sentiment": status.get("ai_sentiment")
     }
     
     # Check if we already have today's entry (to avoid duplicates on same-day runs)

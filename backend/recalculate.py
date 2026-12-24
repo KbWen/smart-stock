@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 import threading
 
 from core import config
-from core.data import get_db_connection, save_score_to_db, load_from_db
+from core.data import get_db_connection, save_indicators_to_db, save_score_to_db, load_from_db
 from core.analysis import generate_analysis_report
 from core.ai import predict_prob, get_model_version
 
@@ -102,7 +102,6 @@ def recalculate_all(incremental: bool = True, stale_hours: int = 6):
             if df.empty or len(df) < 60:
                 with lock:
                     sync_status["skipped"] += 1
-                    sync_status["current"] += 1
                 return
 
             if is_v4:
@@ -145,6 +144,7 @@ def recalculate_all(incremental: bool = True, stale_hours: int = 6):
                 ai_cache[cache_key] = ai_prob
 
             save_score_to_db(ticker, score, ai_prob, model_version=current_model_version)
+            save_indicators_to_db(ticker, df_for_model, model_version=current_model_version)
 
             with lock:
                 sync_status["updated"] += 1
