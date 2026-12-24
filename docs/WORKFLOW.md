@@ -15,7 +15,7 @@ daily_run.bat       # Windows
 
 **What it does:**
 
-1. **Sync**: Fetches latest OHLCV data for 1000+ TWSE stocks (`backend/main.py --sync`).
+1. **Sync**: Fetches latest OHLCV data for about 1,800+ TWSE and TPEX stocks (`backend/main.py --sync`).
 2. **Train**: Retrains the AI ensemble on the synced history and activates it (`backend/train_ai.py`).
 3. **Recalc**: Uses that model to compute V2 Indicators, Rise Scores, and new predictions for all stocks (`backend/recalculate.py`).
 

@@ -76,7 +76,7 @@ const SniperCard: React.FC<SniperCardProps> = ({ ticker }) => {
 
             {isPriceOld && (
                 <div className="mb-4 flex items-center justify-between gap-2 rounded border border-yellow-500/20 bg-yellow-500/10 px-3 py-2 text-xs text-yellow-400">
-                    <span>這檔股票的股價停在 {priceDate}，之後已有交易日收盤。同步資料庫後才會更新。</span>
+                    <span>這檔股票的股價更新至 {priceDate}，之後已有新的交易日。請同步資料庫取得最新股價。</span>
                     <button
                         type="button"
                         onClick={handleRefetch}

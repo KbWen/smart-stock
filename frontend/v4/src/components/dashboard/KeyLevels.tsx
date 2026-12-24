@@ -180,7 +180,7 @@ const KeyLevels: React.FC<KeyLevelsProps> = ({ ticker }) => {
                     </div>
                 ) : (
                     <div className="mt-2">
-                        <p className="text-sm text-dark-text">還不能比較收盤與均線。</p>
+                        <p className="text-sm text-dark-text">無法比較收盤價與均線。</p>
                         <p className="mt-1"><Missing needed={20} stored={data.bars} /></p>
                     </div>
                 )}
@@ -190,7 +190,7 @@ const KeyLevels: React.FC<KeyLevelsProps> = ({ ticker }) => {
 
             <dl className="space-y-2 text-sm">
                 <div className="flex items-baseline justify-between gap-3">
-                    <dt className="shrink-0 text-xs text-dark-muted">平常一天波動</dt>
+                    <dt className="shrink-0 text-xs text-dark-muted">平均每日波動</dt>
                     <dd className="text-right text-dark-text">
                         {!data.daily_move ? <Missing needed={DAILY_MOVE_WINDOW} stored={data.bars} />
                             : data.daily_move.atr === 0 ? `近 ${data.daily_move.window} 日沒有波動`
@@ -217,7 +217,7 @@ const KeyLevels: React.FC<KeyLevelsProps> = ({ ticker }) => {
             <YearPosition data={data} />
 
             <div>
-                <p className="mb-2 text-xs text-dark-muted">均線，以及收盤比它高或低多少</p>
+                <p className="mb-2 text-xs text-dark-muted">收盤價與均線的差距</p>
                 <dl className="grid grid-cols-3 gap-2">
                     {data.moving_averages.map((m) => (
                         <Cell key={m.window} label={`${averageName(m.window)} ${m.window} 日`}>
@@ -246,7 +246,7 @@ const KeyLevels: React.FC<KeyLevelsProps> = ({ ticker }) => {
             </div>
 
             <p className="break-keep text-xs text-dark-muted">
-                關卡是過去的價位與均線，不保證守得住；資料可能含除權息缺口。僅供研究，非買賣建議。
+                關卡取自過去的高低點與均線，股價可能突破或跌破；資料可能含除權息缺口。僅供研究，非買賣建議。
             </p>
         </section>
     )

@@ -1,6 +1,6 @@
 # Smart Stock — Frontend V4
 
-台灣股市 AI 分析儀表板的現代化前端，使用 React + TypeScript + Vite + Tailwind CSS 打造。
+Smart Stock 的網頁前端，使用 React + TypeScript + Vite + Tailwind CSS 打造。
 
 ## Tech Stack
 
