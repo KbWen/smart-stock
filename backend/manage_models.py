@@ -177,9 +177,12 @@ def cmd_prune(keep=MAX_SAVED_MODELS):
         for h in protected:
             bt = h.get('backtest_30d')
             bt = bt if isinstance(bt, dict) else {}
-            why = ("no settlement marker (recorded before 2026-09-02)"
-                   if not bt.get('settlement') else
-                   f"profit_factor unusable (status={bt.get('status', 'unknown')})")
+            if not bt.get('settlement'):
+                why = "no settlement marker (recorded before 2026-09-02)"
+            elif bt.get('profit_factor') is None:
+                why = f"profit_factor unusable (status={bt.get('status', 'unknown')})"
+            else:
+                why = "measured in another way (settlement, window or candidate pool)"
             print(f"           {h.get('version', '?')}: {why}")
         print("           Remove one explicitly with: python backend/manage_models.py delete <version>")
     if not to_delete:
