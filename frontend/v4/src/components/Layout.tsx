@@ -9,7 +9,7 @@ interface LayoutProps {
 const Layout: React.FC<LayoutProps> = ({ children }) => {
     const location = useLocation()
     const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
-    const appVersion = import.meta.env.VITE_APP_VERSION || '2026.02.14'
+    const appVersion = import.meta.env.VITE_APP_VERSION
 
     const navItems = [
         { path: '/', label: '儀表板', icon: LayoutDashboard },
@@ -84,12 +84,14 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
                     })}
                 </nav>
 
-                <div className="p-4 border-t border-dark-border">
-                    <div className="flex items-center gap-3 px-4 py-3 text-dark-muted text-xs">
-                        <Settings size={16} />
-                        <span>Build: {appVersion}</span>
+                {appVersion && (
+                    <div className="p-4 border-t border-dark-border">
+                        <div className="flex items-center gap-3 px-4 py-3 text-dark-muted text-xs">
+                            <Settings size={16} />
+                            <span>Build: {appVersion}</span>
+                        </div>
                     </div>
-                </div>
+                )}
             </aside>
 
             {/* Main Content */}
