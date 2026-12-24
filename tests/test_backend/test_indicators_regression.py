@@ -57,34 +57,26 @@ def _has_no_inf(series: pd.Series) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# FIX-A: KD stochastic — flat price window must not produce NaN/inf
+# FIX-A: KD stochastic — flat price window must not produce inf
 # ---------------------------------------------------------------------------
 
 class TestKDFlatPriceRegression:
     """calculate_kd must be numerically stable when high == low over the window."""
 
-    def test_flat_prices_k_no_nan(self):
+    def test_flat_prices_have_no_k_and_no_d(self):
+        """A flat window has no RSV. K = 0 read as "oversold" (unknown-is-not-zero-indicators.md)."""
         from core.analysis import calculate_kd
-        df = _flat_ohlcv(20)
-        result = calculate_kd(df)
-        finite_k = result["k"].dropna()
-        assert len(finite_k) > 0, "Expected some finite K values after warmup"
-        assert _has_no_inf(result["k"]), "K contains inf on flat prices"
+        result = calculate_kd(_flat_ohlcv(20))
+        assert result["k"].isna().all()
+        assert result["d"].isna().all()
 
-    def test_flat_prices_d_no_nan(self):
+    def test_k_bounded(self):
+        """K stays in [0, 100], also when prices start to move after a flat stretch."""
         from core.analysis import calculate_kd
-        df = _flat_ohlcv(20)
-        result = calculate_kd(df)
-        finite_d = result["d"].dropna()
-        assert len(finite_d) > 0, "Expected some finite D values after warmup"
-        assert _has_no_inf(result["d"]), "D contains inf on flat prices"
-
-    def test_flat_prices_k_bounded(self):
-        """RSV on flat prices should yield 50 (midpoint), K/D should stay in [0, 100]."""
-        from core.analysis import calculate_kd
-        df = _flat_ohlcv(30)
+        df = pd.concat([_flat_ohlcv(30), _normal_ohlcv(60)], ignore_index=True)
         result = calculate_kd(df)
         k_finite = result["k"].dropna()
+        assert len(k_finite) == 60
         assert (k_finite >= 0).all() and (k_finite <= 100).all(), \
             f"K out of [0,100] range: {k_finite.describe()}"
 

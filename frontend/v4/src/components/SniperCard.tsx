@@ -89,6 +89,7 @@ const SniperCard: React.FC<SniperCardProps> = ({ ticker }) => {
             <div className="space-y-6">
                 <ScoreBreakdown
                     scores={data.rise_score_breakdown}
+                    scoreUnavailableReason={data.score_unavailable_reason}
                     aiProbability={data.ai_probability}
                     aiUnavailableReason={data.ai_unavailable_reason}
                     signals={data.signals}

@@ -36,8 +36,10 @@ python backend/main.py --sync
 If you changed the scoring logic in `core/rise_score_v2.py` and want to update all existing stocks:
 
 ```bash
-python backend/recalculate.py
+python backend/recalculate.py --all
 ```
+
+Without `--all` it skips the stocks whose scores are less than 6 hours old.
 
 ### C. Model Retraining (Ad-hoc)
 

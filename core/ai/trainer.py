@@ -175,12 +175,11 @@ def prepare_features(df, is_training=True):
     df['target'] = _compute_targets(closes, highs, lows, atr_arr, _c.LABEL_MODE)
     
     # Keep feature vector aligned with FEATURE_COLS and sanitize missing values.
-    # IMPORTANT: for training data we only forward-fill to avoid pulling values
-    # from future rows into early indicator warm-up periods.
+    # Nothing is filled. Training used to forward-fill, which taught the model yesterday's KD as an
+    # observation of a day on which it could not be computed (the price stood still); such a day is
+    # dropped below. See docs/specs/unknown-is-not-zero-indicators.md.
     df[FEATURE_COLS] = df[FEATURE_COLS].replace([np.inf, -np.inf], np.nan)
-    if is_training:
-        df[FEATURE_COLS] = df[FEATURE_COLS].ffill()
-    # Prediction fills nothing. It used to `ffill().bfill()`: the bfill could never reach the
+    # Prediction fills nothing either. It used to `ffill().bfill()`: the bfill could never reach the
     # prediction row (it is the last one, so there is no later value to pull back) but the ffill
     # could, carrying YESTERDAY's indicator into today whenever today's is uncomputable. That is
     # a quieter version of the same defect -- a stale number is still a number the model reads as
@@ -197,9 +196,9 @@ def prepare_features(df, is_training=True):
 
     df_clean = df_clean.replace([np.inf, -np.inf], np.nan)
     if is_training:
-        # Drop warmup rows where long-period indicators (SMA240 etc.) are still NaN
-        # after ffill. These rows pre-date the first valid indicator value and would
-        # otherwise be filled with 0, biasing the model with fake "zero" features.
+        # Drop the rows with an uncomputable feature: the warm-up, where long-period indicators
+        # (SMA240 etc.) are still NaN, and days without price movement. A 0 or yesterday's value in
+        # their place would bias the model with features nobody observed.
         # This line is load-bearing: it is what keeps the training panel clean, and
         # test_unknown_is_not_zero.py fails if it is removed.
         df_clean = df_clean.dropna(subset=FEATURE_COLS)

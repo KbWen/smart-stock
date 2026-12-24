@@ -16,6 +16,7 @@ export interface StockDetail {
         momentum: number | null
         volatility: number | null
     } | null
+    score_unavailable_reason?: 'no_price_movement' | 'insufficient_history' | null
     ai_probability: number | null  // null = prediction unavailable (honest, not a fake 0)
     // Machine token for WHY there is no number, when the backend can attribute it.
     // null when the cause is the model rather than the data -- model_health reports that.

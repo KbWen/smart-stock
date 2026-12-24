@@ -66,7 +66,8 @@ def calculate_trend_factors(df: pd.DataFrame) -> pd.DataFrame:
     rolling_window = min(len(df), 252)
     df['high_52w'] = df['high'].rolling(window=rolling_window).max()
     df['low_52w'] = df['low'].rolling(window=rolling_window).min()
-    df['pos_52w'] = (df['close'] - df['low_52w']) / (df['high_52w'] - df['low_52w'] + 1e-9)
+    range_52w = df['high_52w'] - df['low_52w']
+    df['pos_52w'] = ((df['close'] - df['low_52w']) / (range_52w + 1e-9)).where(range_52w > 0)
     
     return df
 
@@ -106,5 +107,17 @@ def calculate_volatility_factors(df: pd.DataFrame) -> pd.DataFrame:
     # Percentile rank of the latest bb_width inside each 60-day window (0~1)
     # Uses pandas vectorized rolling rank instead of Python lambda apply.
     df['bb_width_rank'] = df['bb_width'].rolling(window=rolling_window, min_periods=20).rank(pct=True)
+
+    # Bands that are narrow because the stock did not trade are not a squeeze: with more than half of
+    # their 20 days without any movement there is no signal and no rank to score.
+    # (A frame without highs and lows cannot say so and is judged as before.)
+    if 'high' in df.columns and 'low' in df.columns:
+        without_movement = (df['high'] == df['low']) & (df['close'] == df['close'].shift())
+    else:
+        without_movement = pd.Series(False, index=df.index)
+    squeeze_unknown = without_movement.rolling(window=20, min_periods=1).sum() > 10
+    df['is_squeeze'] = df['is_squeeze'].mask(squeeze_unknown, 0)
+    df['bb_width_rank'] = df['bb_width_rank'].mask(squeeze_unknown)
+    df['squeeze_unknown'] = squeeze_unknown.astype(int)
 
     return df

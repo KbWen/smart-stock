@@ -773,24 +773,24 @@ def save_score_to_db(ticker, score_data, ai_prob=None, model_version=None):
     ticker = standardize_ticker(ticker)
     conn = get_db_connection()
     # v4 compatibility mapping (v2 keys -> v1 columns)
-    total = score_data.get('total_score_v2') if 'total_score_v2' in score_data else score_data.get('total_score', 0)
-    trend = score_data.get('trend_score_v2') if 'trend_score_v2' in score_data else score_data.get('trend_score', 0)
-    momentum = score_data.get('momentum_score_v2') if 'momentum_score_v2' in score_data else score_data.get('momentum_score', 0)
-    volatility = score_data.get('volatility_score_v2') if 'volatility_score_v2' in score_data else score_data.get('volatility_score', 0)
+    total = score_data.get('total_score_v2') if 'total_score_v2' in score_data else score_data.get('total_score')
+    trend = score_data.get('trend_score_v2') if 'trend_score_v2' in score_data else score_data.get('trend_score')
+    momentum = score_data.get('momentum_score_v2') if 'momentum_score_v2' in score_data else score_data.get('momentum_score')
+    volatility = score_data.get('volatility_score_v2') if 'volatility_score_v2' in score_data else score_data.get('volatility_score')
     try:
         conn.execute('''
             INSERT OR REPLACE INTO stock_scores (ticker, total_score, trend_score, momentum_score, volatility_score, last_price, change_percent, ai_probability, model_version, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ''', (
             ticker,
-            safe_float(total),
-            safe_float(trend),
-            safe_float(momentum),
-            safe_float(volatility),
-            safe_float(score_data.get('last_price', 0)),
-            safe_float(score_data.get('change_percent', 0)),
-            # Preserve NULL when the prediction is unavailable — never store a fake 0.0
-            (None if ai_prob is None else safe_float(ai_prob)),
+            # NULL for a number that could not be computed — never a fake 0.0
+            safe_float(total, None),
+            safe_float(trend, None),
+            safe_float(momentum, None),
+            safe_float(volatility, None),
+            safe_float(score_data.get('last_price'), None),
+            safe_float(score_data.get('change_percent'), None),
+            safe_float(ai_prob, None),
             model_version,
             datetime.now()
         ))
