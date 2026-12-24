@@ -68,6 +68,7 @@ def validate_prices(ticker: str, trading_days: int = 3) -> int:
 
     stock_no = standardize_ticker(ticker)
     mismatches = []
+    checked = 0
 
     for _, row in db_df.iterrows():
         d = row['date']
@@ -76,6 +77,7 @@ def validate_prices(ticker: str, trading_days: int = 3) -> int:
         if twse_close is None:
             print(f"{d}: TWSE close unavailable (non-trading day or API gap).")
             continue
+        checked += 1
         if abs(db_close - twse_close) > 1e-6:
             mismatches.append((d, db_close, twse_close))
 
@@ -85,7 +87,11 @@ def validate_prices(ticker: str, trading_days: int = 3) -> int:
             print(f"- {d}: DB={dbv}, TWSE={twsev}")
         return 1
 
-    print(f"All checked closes match for {ticker}.")
+    if not checked:
+        print(f"Nothing checked for {ticker}: TWSE returned no close for any of the {len(db_df)} days.")
+        return 2
+
+    print(f"{checked} of {len(db_df)} closes checked for {ticker}, all match.")
     return 0
 
 

@@ -111,6 +111,11 @@ def cmd_activate(version):
         os.close(fd)
         shutil.copy2(src, tmp)
         os.replace(tmp, MODEL_PATH)
+        # A checksum or signature of the previous model would make the predictor refuse this
+        # one. Removed last: after an interruption the mismatch blocks loading, it never opens it.
+        for ext in _SIDECAR_EXTS:
+            if not os.path.exists(src + ext) and os.path.exists(MODEL_PATH + ext):
+                os.remove(MODEL_PATH + ext)
         print(f"[SUCCESS] Activated model {version} -> {MODEL_PATH}")
     except Exception as e:
         print(f"[ERROR] Failed to activate model atomically: {e}")
