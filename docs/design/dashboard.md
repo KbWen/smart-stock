@@ -18,7 +18,9 @@ Colours, spacing and type come from [`style-guide.md`](../style-guide.md); nothi
 └──────────┴────────┴────────┴────────┴──────────────────┘ └──────────────────────────────┘
 ```
 
-At 390 px the two dates stand under each other, the button stays on the right, and the detail card
+On a wide screen the list shows up to 10 rows and is as high as its rows; the detail card beside it is longer.
+
+At 390 px the list is 460 px high, the two dates stand under each other, the button stays on the right, and the detail card
 follows below the list.
 
 ## Freshness

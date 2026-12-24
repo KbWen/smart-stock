@@ -23,6 +23,7 @@ from backend.repositories.score_repo import ScoreRepository
 from backend.repositories.stock_repo import StockRepository
 from backend.repositories.system_repo import SystemRepository
 from backend.routes.sync import register_cache_clearer
+from backend.services.key_levels_service import KeyLevelsService
 from backend.services.top_picks_service import TopPicksService
 from backend.services.v4_candidates_service import V4CandidatesService
 from backend.services.v4_meta_service import V4MetaService
@@ -58,6 +59,7 @@ v4_stock_detail_service = V4StockDetailService(
     stock_repo=stock_repo,
     system_repo=system_repo,
 )
+key_levels_service = KeyLevelsService(stock_repo=stock_repo, system_repo=system_repo)
 v4_meta_service = V4MetaService(
     score_repo=score_repo,
     indicator_repo=indicator_repo,
@@ -71,6 +73,7 @@ health_service = HealthService(system_repo=system_repo)
 def clear_api_caches() -> None:
     v4_candidates_service.clear_cache()
     v4_stock_detail_service.clear_cache()
+    key_levels_service.clear_cache()
 
 
 register_cache_clearer(clear_api_caches)
@@ -204,6 +207,13 @@ def get_v4_stock_sparkline(ticker: str):
     if not _TICKER_RE.match(ticker.upper()):
         raise HTTPException(status_code=422, detail=f"Invalid ticker format: {ticker!r}")
     return v4_stock_detail_service.get_sparkline(ticker=ticker)
+
+
+@router.get("/api/v4/stock/{ticker}/key-levels")
+def get_v4_stock_key_levels(ticker: str):
+    if not _TICKER_RE.match(ticker.upper()):
+        raise HTTPException(status_code=422, detail=f"Invalid ticker format: {ticker!r}")
+    return key_levels_service.get_key_levels(ticker=ticker)
 
 
 @router.get("/api/v4/stock/{ticker}/history")

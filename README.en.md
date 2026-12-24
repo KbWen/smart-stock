@@ -6,6 +6,17 @@ A Taiwan stock (TWSE / TPEX) research workbench I built for myself and figured I
 
 > ⚠️ This is a research/learning tool, **not investment advice and not a stock-tip machine**. Profits and losses are on you — don't bet the house on it.
 
+## Pick a stock, and it lays this out
+
+- **Where the price stands**: above or below the 20- and 60-day averages, together with the price at which that sentence stops being true.
+- **How far the next levels are**: the nearest price above and below, the day it was set, and the distance in percent.
+- **How much a day usually moves**: also in NT$ for one lot (1,000 shares), so you know the size of the swing before you buy.
+- **How old the data is**: price date and calculation time are shown separately and old prices are marked. What cannot be computed stays blank, with the reason.
+
+All of it comes straight from past prices. It needs no AI and works in the offline demo. The user interface is in Traditional Chinese.
+
+<img src="docs/screenshots/key-levels.png" alt="Key levels of TSMC: close, nearest levels, usual daily move, one-year position, averages and returns" width="340">
+
 ## What's inside
 
 | Page | In plain words |
@@ -24,9 +35,9 @@ The technical-summary panel you'll see per stock is a **hand-coded, rule-based s
 
 ## Screenshots
 
-All of these are real demo-mode screens with an untrained demo model — so the AI is upfront about its own "not reliable yet" state instead of pretending to know. (The screenshots were taken on the full dev database; a fresh clone's bundled offline demo is 15 tickers.)
+All of these are real demo-mode screens. The dashboard and the key levels show the 15 tickers that come with a fresh clone (prices up to 2026-06-18, so the page says that they are old); System Transparency and Strategy Lab were taken on the full dev database.
 
-**Dashboard**: candidate list with explainable signals per stock; the AI probability is labeled honestly when the model isn't up to the job.
+**Dashboard**: candidate list with explainable signals per stock. Without a trained model the AI probability is N/A.
 ![Dashboard](docs/screenshots/dashboard.png)
 
 **System Transparency**: data coverage and model reliability, all laid out in one place.

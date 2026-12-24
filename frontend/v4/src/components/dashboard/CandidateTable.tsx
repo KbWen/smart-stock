@@ -24,12 +24,14 @@ const COLUMN_LABELS: Record<SortKey, string> = {
 // Fits a full row: ticker, name, signal tag and sparkline (104 px), and the border.
 const ROW_HEIGHT = 105
 const OVERSCAN_COUNT = 4
+// Beside the detail card on a wide screen; on a phone the card follows below, so the list stays short.
+const WIDE_LIST_HEIGHT = ROW_HEIGHT * 10
 
 const CandidateTable: React.FC<CandidateTableProps> = ({
     stocks,
     selectedTicker,
     onSelect,
-    height = 460
+    height = WIDE_LIST_HEIGHT
 }) => {
     const [sortConfig, setSortConfig] = useState<{ key: SortKey; dir: SortDir }>({
         key: 'rise_score',
@@ -101,8 +103,8 @@ const CandidateTable: React.FC<CandidateTableProps> = ({
             </div>
 
             <div
-                className="overflow-y-auto scrollbar-thin scrollbar-thumb-dark-border"
-                style={{ height: `${height}px` }}
+                className="max-h-[460px] overflow-y-auto scrollbar-thin scrollbar-thumb-dark-border lg:max-h-[var(--list-height)]"
+                style={{ '--list-height': `${height}px` } as React.CSSProperties}
                 onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
             >
                 <div style={{ paddingTop, paddingBottom }}>
