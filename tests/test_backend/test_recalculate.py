@@ -2,6 +2,7 @@ import importlib
 import sys
 
 import pandas as pd
+import pytest
 
 # test_backtest injects a fake core.data module; ensure we load the real one here.
 if 'core.data' in sys.modules and not hasattr(sys.modules['core.data'], 'get_db_connection'):
@@ -83,6 +84,7 @@ def test_recalculate_uses_bounded_lookback_window(monkeypatch):
     monkeypatch.setattr(recalculate, "generate_analysis_report", lambda *_args, **_kwargs: "ok")
     monkeypatch.setattr(recalculate, "predict_prob", lambda _df: {"prob": 0.5})
     monkeypatch.setattr(recalculate, "save_score_to_db", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(recalculate, "save_indicators_to_db", lambda *_args, **_kwargs: None)
 
     recalculate.recalculate_all(incremental=True, stale_hours=6)
 
@@ -124,6 +126,7 @@ def test_recalculate_hands_the_model_an_unfilled_frame(monkeypatch):
     )
     monkeypatch.setattr(recalculate, "generate_analysis_report", lambda *_a, **_k: "ok")
     monkeypatch.setattr(recalculate, "save_score_to_db", lambda *_a, **_k: None)
+    monkeypatch.setattr(recalculate, "save_indicators_to_db", lambda *_a, **_k: None)
 
     def capture(df):
         captured["frame"] = df.copy()
@@ -159,3 +162,70 @@ def test_recalc_window_clears_the_feature_requirement():
         f"{trading_rows:.0f} trading rows against a {MIN_FEATURE_ROWS}-row feature requirement; "
         f"the recalculation would refuse most of the universe"
     )
+
+
+# --- Scores and indicators of one day (docs/specs/data-freshness-and-failures.md, rule 9) ---
+
+@pytest.fixture
+def recalc_db(monkeypatch, tmp_path):
+    """The database module that ``recalculate`` itself uses, on an empty database."""
+    import core.config
+
+    monkeypatch.setattr(core.config, "DB_PATH", str(tmp_path / "recalc.db"))
+    monkeypatch.setattr(recalculate, "get_model_version", lambda: "v4.1")
+    monkeypatch.setattr(recalculate, "predict_prob", lambda _df: None)
+    return sys.modules[recalculate.load_from_db.__module__]
+
+
+def _bars(n):
+    days = pd.bdate_range(end=pd.Timestamp.now().normalize(), periods=n)
+    close = [100.0 + i * 0.5 + (i % 3) for i in range(n)]
+    return pd.DataFrame({
+        "date": days.strftime("%Y-%m-%d"), "open": close, "high": [c + 1 for c in close],
+        "low": [c - 1 for c in close], "close": close, "volume": 1000,
+    })
+
+
+def _final_counts(caplog):
+    return {m.split(":")[0].strip(): int(m.split(":")[1]) for m in caplog.messages if m.startswith("  ")}
+
+
+def test_recalculate_saves_the_indicators_of_the_same_day(recalc_db, caplog):
+    recalc_db.save_to_db("2330", _bars(80))
+    recalc_db.save_indicators_to_db("2330", pd.DataFrame({"rsi": [1.0]}), model_version="v4.0")
+    recalculate.recalculate_all(incremental=False)
+
+    from core.indicators_v2 import compute_v4_indicators
+    row = recalc_db.load_indicators_from_db("2330")
+    assert row["model_version"] == "v4.1"
+    assert row["rsi"] == pytest.approx(compute_v4_indicators(_bars(80)).iloc[-1]["rsi"])
+
+
+def test_recalculate_does_not_save_the_display_fill_as_an_indicator(recalc_db, monkeypatch):
+    import numpy as np
+    import core.indicators_v2 as indicators_v2
+
+    real = indicators_v2.compute_v4_indicators
+    monkeypatch.setattr(indicators_v2, "compute_v4_indicators", lambda df: real(df).assign(rel_vol=np.nan))
+    recalc_db.save_to_db("2330", _bars(80))
+    recalculate.recalculate_all(incremental=False)
+    row = recalc_db.load_indicators_from_db("2330")
+    assert row["rel_vol"] is None
+    assert row["rsi"] is not None
+
+
+def test_recalculate_counts_every_stock_once_and_goes_on_after_an_error(recalc_db, monkeypatch, caplog):
+    for ticker, n in (("1101", 80), ("2317", 20), ("2330", 80), ("2454", 20)):
+        recalc_db.save_to_db(ticker, _bars(n))
+    real = recalculate.load_from_db
+
+    def one_unreadable(ticker, **kwargs):
+        if ticker == "1101":
+            raise recalc_db.DatabaseUnavailable("disk I/O error")
+        return real(ticker, **kwargs)
+
+    monkeypatch.setattr(recalculate, "load_from_db", one_unreadable)
+    with caplog.at_level("INFO", logger=recalculate.logger.name):
+        recalculate.recalculate_all(incremental=False)
+    assert _final_counts(caplog) == {"Processed": 4, "Updated": 1, "Skipped": 2, "Errors": 1}
+    assert recalc_db.get_latest_score_for_ticker("2330") is not None
