@@ -48,7 +48,7 @@ def technical_summary(price: Any, indicators: Any, squeeze: bool, volume_spike: 
 
     if sentences:
         return " ".join(sentences)
-    if not sma_20 and rsi is None:
+    if rsi is None:
         return "技術指標資料不足，無法產生摘要。"
     return "目前為中性盤整，留意進場訊號。"
 

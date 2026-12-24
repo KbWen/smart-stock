@@ -190,6 +190,9 @@ def test_summary_is_silent_about_a_missing_average(missing):
 
 def test_summary_without_any_indicator_is_not_called_neutral():
     assert technical_summary(100, {}, False, False) == "技術指標資料不足，無法產生摘要。"
+    # A price that stands still: it equals its averages, and there is no RSI to call it neutral by.
+    standing = {"sma_20": 100.0, "sma_60": 100.0, "rsi": float("nan")}
+    assert technical_summary(100, standing, False, False) == "技術指標資料不足，無法產生摘要。"
     assert technical_summary(100, {"sma_20": 100.0, "sma_60": 90.0, "rsi": 30.0}, False, False).startswith("目前為中性盤整")
 
 
