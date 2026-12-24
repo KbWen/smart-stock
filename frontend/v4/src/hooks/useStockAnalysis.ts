@@ -1,7 +1,7 @@
 import { useMemo, useCallback } from 'react'
 import { useCachedApi } from './useCachedApi'
 import { useStockHistory } from './useStockHistory'
-import { invalidateApiCache } from '../lib/apiClient'
+import { reloadApiData } from '../lib/apiClient'
 import { isPriceOld } from '../lib/freshness'
 import { deriveGrade } from '../lib/verdict'
 import type { SignalFlags } from '../lib/verdict'
@@ -39,7 +39,6 @@ export const useStockAnalysis = (ticker: string | null) => {
         data,
         loading,
         error,
-        refetch,
     } = useCachedApi<StockDetail>(endpoint, {
         ttlMs: 20_000,
         throttleMs: 500,
@@ -52,16 +51,13 @@ export const useStockAnalysis = (ticker: string | null) => {
     }, [data])
 
     const history = useStockHistory(ticker)
-    const { refetch: refetchHistory } = history
     // This stock's own last bar: one stock can be behind the rest of the market.
     const priceDate = history.isPlaceholder ? undefined : history.data?.[history.data.length - 1]?.date
 
-    const handleRefetch = useCallback(async () => {
-        if (ticker) {
-            invalidateApiCache(`/api/v4/stock/${ticker}`)
-            await Promise.all([refetch(), refetchHistory()])
-        }
-    }, [ticker, refetch, refetchHistory])
+    // Everything the card shows of this stock: detail, history and key levels.
+    const handleRefetch = useCallback(() => {
+        if (ticker) reloadApiData(`/api/v4/stock/${ticker}`)
+    }, [ticker])
 
     return {
         data,

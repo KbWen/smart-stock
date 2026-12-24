@@ -4,6 +4,7 @@ import { useStockAnalysis } from '../hooks/useStockAnalysis'
 import DetailHeader from './dashboard/DetailHeader'
 import ScoreBreakdown from './dashboard/ScoreBreakdown'
 import AIAnalyst from './dashboard/AIAnalyst'
+import KeyLevels from './dashboard/KeyLevels'
 import PriceSignalChart from './charts/PriceSignalChart'
 
 interface SniperCardProps {
@@ -78,7 +79,7 @@ const SniperCard: React.FC<SniperCardProps> = ({ ticker }) => {
                     <span>這檔股票的股價停在 {priceDate}，之後已有交易日收盤。同步資料庫後才會更新。</span>
                     <button
                         type="button"
-                        onClick={() => { void handleRefetch() }}
+                        onClick={handleRefetch}
                         className="inline-flex shrink-0 items-center gap-1 rounded border border-yellow-500/30 px-2 py-1 hover:bg-yellow-500/10 transition-colors"
                     >
                         <RefreshCw size={12} /> 重新載入
@@ -95,6 +96,8 @@ const SniperCard: React.FC<SniperCardProps> = ({ ticker }) => {
                     signals={data.signals}
                     modelHealth={data.model_health}
                 />
+
+                <KeyLevels ticker={ticker} />
 
                 <PriceSignalChart ticker={ticker} history={history} />
 

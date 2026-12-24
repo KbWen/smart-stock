@@ -504,6 +504,51 @@ Closes and signals of the last 90 bars for detail page charting. Cached for 60 s
 
 ---
 
+### `GET /api/v4/stock/{ticker}/key-levels`
+Where the last stored close stands: moving averages, ranges, nearest levels, usual daily move, returns and
+volume. Computed from the stored daily bars only: no network request, no model. Cached for 60 seconds.
+Rules: `docs/specs/key-levels.md`.
+
+| Path Param | Validation |
+|-----------|-----------|
+| `ticker` | `^[A-Z0-9.\^\-]{1,15}$` |
+
+**Response:** (one entry of each list shown)
+```json
+{
+  "ticker": "2330",
+  "as_of": "2026-06-18",
+  "close": 1008.0,
+  "bars": 360,
+  "moving_averages": [{ "window": 20, "value": 985.0, "distance_pct": 2.335 }],
+  "ranges": [{ "window": 60, "high": 1050.0, "high_date": "2026-05-28", "low": 902.0,
+               "low_date": "2026-04-09", "position_pct": 71.6216 }],
+  "nearest_above": { "kind": "high", "window": 60, "price": 1050.0, "distance_pct": 4.1667 },
+  "nearest_below": { "kind": "ma", "window": 20, "price": 985.0, "distance_pct": -2.2817 },
+  "daily_move": { "window": 14, "atr": 21.5, "atr_pct": 2.1329 },
+  "returns": [{ "days": 5, "pct": 1.2 }],
+  "volume": { "last": 31250000, "avg_20": 24100000.0, "ratio": 1.2966804979253113 }
+}
+```
+
+- `moving_averages` and `ranges` always hold the windows 20, 60 and 240, `returns` the days 5, 20 and 60.
+  A value that the stored history cannot support is `null`: a window needs that many bars, a return one
+  bar more than its days, `daily_move` 14 bars and `volume` 20. `bars` is the number of stored bars used;
+  days without a usable high, low or close do not count.
+- Prices are rounded to two decimals, percents to four. Percents are numbers such as `3.2`, not `0.032`.
+- In `moving_averages`, `distance_pct` is the distance of the close from the average; in `nearest_above`
+  and `nearest_below` it is the distance of the level from the close.
+- `nearest_above` and `nearest_below` are `{ "kind": "ma" | "high" | "low", ... }`, or `null` when no level
+  lies on that side or the history is too short for any. A level equal to the close is on neither side.
+- `position_pct` is `null` when the high equals the low.
+- `volume.ratio` is the unrounded `rel_vol` behind the volume-spike signal, which fires above `1.5`.
+  `volume` is `null` as well when the volume of the last day is unknown or the 20-day average is zero.
+
+**Errors:** `404` when no prices are stored for the ticker (the endpoint does not fetch them), `422` for an
+invalid ticker.
+
+---
+
 ### `GET /api/v4/meta`
 Bulk meta payload for multiple tickers.
 

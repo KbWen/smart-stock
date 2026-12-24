@@ -93,7 +93,9 @@ export function useCachedApi<T>(
     })
     const refetch = useCallback(() => fetchRef.current(), [])
 
-    useEffect(() => onApiReload(() => void refetch()), [refetch])
+    useEffect(() => onApiReload((endpointPrefix) => {
+        if (endpoint.startsWith(endpointPrefix)) void refetch()
+    }), [endpoint, refetch])
 
     return {
         data: state.data,

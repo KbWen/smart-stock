@@ -1,5 +1,20 @@
 # Changelog
 
+## [Key levels of a stock] - 2026-12-24
+
+The detail card of a stock has a new panel, **價位重點**. It answers what one asks first about a chart:
+
+- Does the close stand above or below the 20- and 60-day averages, and at which price does that change?
+- Which level is the nearest above and below, how far away is it, and when was it set?
+- How much does the price usually move in a day, also in NT$ for one lot?
+- Where in its one-year range does it stand, how did it do in 5, 20 and 60 days, and was the volume unusual?
+
+Everything comes from the stored daily prices, so it needs no trained model and works in the offline demo.
+What cannot be computed is named with the number of days that are missing. The levels are past prices, not
+advice. For scripts: `GET /api/v4/stock/{ticker}/key-levels` (`docs/API_CONTRACT.md`).
+
+On a wide screen the candidate list shows 10 rows instead of 4 and no longer ends in an empty area.
+
 ## [Unknown Is Not Zero — indicators] - 2026-12-24
 
 A stock that is suspended or does not trade has one price for days. The app read that as a signal: K and D

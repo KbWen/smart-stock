@@ -102,20 +102,20 @@ export function getCachedData<T>(endpoint: string): T | undefined {
 }
 
 // Views that are on screen and want new data when the stored data changed.
-const reloadListeners = new Set<() => void>()
+const reloadListeners = new Set<(endpointPrefix: string) => void>()
 
 /** Registers a view for `reloadApiData`; returns the function that removes it. */
-export function onApiReload(listener: () => void): () => void {
+export function onApiReload(listener: (endpointPrefix: string) => void): () => void {
     reloadListeners.add(listener)
     return () => {
         reloadListeners.delete(listener)
     }
 }
 
-/** Drops every cached answer and lets all views on the page load again (after a sync). */
-export function reloadApiData(): void {
-    invalidateApiCache('/api/')
-    for (const listener of [...reloadListeners]) listener()
+/** Drops the cached answers and lets the views that show them load again; by default all (after a sync). */
+export function reloadApiData(endpointPrefix = '/api/'): void {
+    invalidateApiCache(endpointPrefix)
+    for (const listener of [...reloadListeners]) listener(endpointPrefix)
 }
 
 /** Why a request failed, for the user. The server's own texts are English. */
