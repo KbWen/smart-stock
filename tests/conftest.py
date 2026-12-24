@@ -1,9 +1,21 @@
 import sys
 import os
+import tempfile
 import types
 
 # Ensure project root is in sys.path for core imports
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+# The defaults in core/config.py are files in the repository, i.e. a developer's own
+# database, model and stock list. Has to happen before anything imports core.config.
+_TEST_DATA_DIR = tempfile.TemporaryDirectory(prefix="smart-stock-tests-", ignore_cleanup_errors=True)
+os.environ["DB_PATH"] = os.path.join(_TEST_DATA_DIR.name, "storage.db")
+os.environ["MODEL_PATH"] = os.path.join(_TEST_DATA_DIR.name, "model_sniper.pkl")
+os.environ.pop("ALERT_WEBHOOK_URL", None)  # errors that tests provoke must not alert anybody
+
+from core import config
+
+config.STOCK_LIST_CACHE = os.path.join(_TEST_DATA_DIR.name, "stock_list_cache.json")
 
 # Provide lightweight twstock stub for test environments without full parser deps.
 if "twstock" not in sys.modules:
@@ -11,11 +23,22 @@ if "twstock" not in sys.modules:
     twstock_stub.codes = {}
     sys.modules["twstock"] = twstock_stub
 
+import ipaddress
+import socket
+
 import pytest
 import pandas as pd
 import numpy as np
+import requests
 import sqlite3
 from unittest.mock import MagicMock
+
+try:
+    from curl_cffi import Curl  # what yfinance connects with; it bypasses Python's sockets
+except ImportError:
+    Curl = None
+
+_PROXY_VARS = ("http_proxy", "https_proxy", "all_proxy")
 
 
 def pytest_configure(config):
@@ -23,6 +46,91 @@ def pytest_configure(config):
         "markers",
         "integration: mark test as a live-market integration test (deselect with -m 'not integration')",
     )
+
+
+def _is_local(address):
+    if not isinstance(address, tuple):  # AF_UNIX
+        return True
+    host = address[0]
+    if host in ("", "localhost", None):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+@pytest.fixture(autouse=True)
+def network_attempts(request, monkeypatch):
+    """Fail a unit test that tries to reach another machine.
+
+    The attempt itself raises OSError, as it would without a network. Production code
+    often swallows that, so the test is failed here, after it ran. Tests marked
+    `integration` keep the real network.
+    """
+    if request.node.get_closest_marker("integration"):
+        yield None
+        return
+
+    attempts = []
+
+    def refuse(target):
+        attempts.append(target)
+        raise ConnectionRefusedError(f"unit tests have no network: {target}")
+
+    def guarded(original):
+        def connect(sock, address, *args):
+            if not _is_local(address):
+                refuse(f"{address[0]}:{address[1]}")
+            return original(sock, address, *args)
+        return connect
+
+    real_getaddrinfo = socket.getaddrinfo
+
+    def getaddrinfo(host, port, *args, **kwargs):
+        if not _is_local((host.decode() if isinstance(host, bytes) else host, port)):
+            refuse(f"{host}:{port}")
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(socket.socket, "connect", guarded(socket.socket.connect))
+    monkeypatch.setattr(socket.socket, "connect_ex", guarded(socket.socket.connect_ex))
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    if Curl is not None:
+        monkeypatch.setattr(Curl, "perform", lambda *a, **k: refuse("a server, through curl_cffi (yfinance)"))
+    # A proxy is often on localhost and would hide the real target from the checks above.
+    for name in _PROXY_VARS:
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.upper(), raising=False)
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+
+    yield attempts
+
+    if attempts:
+        pytest.fail(
+            f"this unit test tried to reach the network: {', '.join(sorted(set(attempts)))}. "
+            "Mock the source, or mark the test `integration`.",
+            pytrace=False,
+        )
+
+
+@pytest.fixture(autouse=True)
+def offline_market_list(request, monkeypatch):
+    """TWSE and TPEX do not answer, so the market list falls back as it does offline.
+
+    Only the HTTP client of core.universe_source is replaced: a test of the live source
+    mocks `universe_source.requests.get` or anything above it as usual.
+    """
+    if request.node.get_closest_marker("integration"):
+        return
+    from core import universe_source
+
+    def get(url, **kwargs):
+        raise requests.ConnectionError(f"unit tests have no network: {url}")
+
+    offline_requests = types.ModuleType("requests")
+    offline_requests.__dict__.update(requests.__dict__, get=get)
+    monkeypatch.setattr(universe_source, "requests", offline_requests)
 
 
 @pytest.fixture
