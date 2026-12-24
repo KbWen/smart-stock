@@ -9,11 +9,12 @@ import time
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.data import get_all_tw_stocks, load_from_db as _load_from_db
-from core.ai import predict_prob
+from core.ai import is_model_available, predict_prob
 
 from core import config
-from core.ai.common import BACKTEST_AI_THRESHOLD
+from core.ai.common import BACKTEST_AI_THRESHOLD, MIN_FEATURE_ROWS, validate_version_string
 from core.logger import setup_logger
+from core.utils import finite_or_none
 
 logger = setup_logger("backend.backtest")
 
@@ -33,6 +34,40 @@ from typing import Optional
 # Covers a long weekend plus a public holiday; beyond that the ticker is not in this cross-section
 # and is excluded from the run rather than entered on some other day.
 ENTRY_DATE_TOLERANCE_DAYS = 6
+
+
+def _failure(error_code: str, message: str, **details) -> dict:
+    """The reply of a run without a result. It has no `summary`: a zero there reads as a real 0% return."""
+    return {"error": message, "error_code": error_code, **details}
+
+
+def load_candidate_universe() -> list:
+    """Every Taiwan stock with stored prices, by code: the pool a run draws its candidates from.
+
+    Drawing from the market list instead leaves a run on a partly synced database with the few
+    stocks that happen to be stored. Taiwan codes start with a digit; anything else that was looked
+    up once (AAPL, ^TWII) is not part of this market.
+    """
+    from core.data import get_db_connection
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT ticker FROM stock_history WHERE ticker GLOB '[0-9]*' ORDER BY ticker"
+        ).fetchall()
+    finally:
+        conn.close()
+    if not rows:
+        return []
+    names = {s["code"]: s.get("name") for s in get_all_tw_stocks()}
+    return [{"code": row[0], "name": names.get(row[0])} for row in rows]
+
+
+def _only_priced_bars(df: pd.DataFrame) -> pd.DataFrame:
+    """The bars that have a close. A bar without one is no price to enter, hold or settle at."""
+    if df is None or df.empty or 'close' not in df.columns:
+        return pd.DataFrame()
+    priced = pd.to_numeric(df['close'], errors='coerce') > 0
+    return df if priced.all() else df[priced].reset_index(drop=True)
 
 
 def _model_trained_at(entry):
@@ -59,7 +94,7 @@ def _model_trained_at(entry):
 
 
 def resolve_as_of_date_from_db(days_ago: int):
-    """The run's entry date, straight from the table's own trading calendar. None if unavailable.
+    """The run's entry date, straight from the table's own trading calendar. None if it is too short.
 
     One query over every date in stock_history, so the answer does not depend on which candidates
     were sampled, on BACKTEST_CANDIDATE_POOL, or on whether the volume prefilter reordered them.
@@ -75,14 +110,9 @@ def resolve_as_of_date_from_db(days_ago: int):
             "SELECT DISTINCT date FROM stock_history ORDER BY date DESC LIMIT ?",
             (int(days_ago),),
         ).fetchall()
-    except Exception:
-        return None
     finally:
         if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
+            conn.close()
     if len(rows) < days_ago:
         return None
     try:
@@ -165,34 +195,36 @@ def run_time_machine(
     print(f"[Time Machine] Started (Version: {version or 'latest'}): Traveling back {days_ago} days...")
     start_time = time.perf_counter()
 
-    if days_ago <= 0:
-        return {"error": "days_ago must be > 0"}
+    version = version if version and version != "latest" else None
     if days_ago < 2:
         # With as_of on the latest bar every ticker's entry row is its last, so nothing has an
-        # outcome window to walk. Say that, rather than returning "No stocks met requirements".
-        return {"error": "days_ago must be >= 2 so each pick has at least one day of outcome"}
+        # outcome window to walk. Say that, rather than reporting that no stock was picked.
+        return _failure("bad_parameters", "回測天數至少要 2 天，這樣每檔股票在進場後才有至少一個交易日的結果。")
     if limit <= 0:
-        return {"error": "limit must be > 0"}
-    
+        return _failure("bad_parameters", "挑選檔數必須大於 0。")
+    if version and not validate_version_string(version):
+        return _failure("bad_parameters", "模型版本的格式不正確，應為 v4.20260319_0800 這樣的格式。")
+
     # --- FIX LOOK-AHEAD BIAS ---
     # Instead of picking top candidates FROM THE FUTURE, we pick a random sample from the pool.
-    all_stocks = get_all_tw_stocks()
+    all_stocks = load_candidate_universe()
     if not all_stocks:
-        # Fallback to DB list (but without future sorting bias)
-        from core.data import get_db_connection
-        conn = get_db_connection()
-        tickers = [row[0] for row in conn.execute("SELECT ticker FROM stock_scores ORDER BY ticker").fetchall()]
-        all_stocks = [{"code": t} for t in tickers]
-        conn.close()
+        return _failure("no_stocks", "資料庫裡還沒有任何股票的價格資料，請先同步資料再回測。")
 
-    if not all_stocks:
-        return {"error": "Failed to load stock list"}
-    
+    # Asked before any stock is scored, so that a missing model is not reported as "every stock
+    # was refused" -- and so that a missing version is not answered by another model.
+    if not is_model_available(version):
+        if version:
+            return _failure("no_model", f"找不到可用的模型版本 {version}（檔案不存在或無法載入），因此沒有回測。"
+                                        "請改選其他版本；系統不會自動改用別的模型代替。")
+        return _failure("no_model", "還沒有可用的 AI 模型，回測需要它來挑選股票。"
+                                    "請先執行 python backend/train_ai.py 訓練模型。")
+
     # We use a random sample to avoid hitting just ETFs at the start of the list.
-    random.seed(42) # Deterministic for consistent backtests
     configured_pool_limit = candidate_pool_limit or int(os.getenv("BACKTEST_CANDIDATE_POOL", "300"))
     sample_size = min(len(all_stocks), configured_pool_limit)
-    candidates = random.sample(all_stocks, sample_size)
+    # A generator of its own: deterministic, and without resetting the one the whole process shares.
+    candidates = random.Random(42).sample(all_stocks, sample_size)
 
     # We increase the padding to 450 to ensure at least 300+ trading days 
     # are available for indicators (SMA240) even when traveling back 60 days.
@@ -218,7 +250,7 @@ def run_time_machine(
             if is_loader:
                 df = pd.DataFrame()
                 try:
-                    df = _load_from_db(ticker, days=lookback_days)
+                    df = _only_priced_bars(_load_from_db(ticker, days=lookback_days))
                 finally:
                     with cache_lock:
                         frame_cache[ticker] = df
@@ -239,6 +271,8 @@ def run_time_machine(
             if _passes_liquidity_filter(df_full, min_avg_volume=min_avg_volume):
                 prefiltered.append(s)
         candidates = prefiltered
+        if not candidates:
+            return _failure("no_picks", f"沒有任何一檔候選股票的平均成交量達到設定的下限（{min_avg_volume:,} 股）。")
     
     # One calendar date for the whole run. Every candidate enters on its last bar at or before
     # this date, or leaves the run -- a cross-section assembled from different days is not a
@@ -270,7 +304,8 @@ def run_time_machine(
                 break
         as_of_date = resolve_as_of_date(_calendar_sample, days_ago)
     if as_of_date is None:
-        return {"error": f"Not enough trading history to resolve an entry date {days_ago} days back"}
+        return _failure("no_data", f"資料庫裡的交易日不足，無法回到 {days_ago} 個交易日前進場。"
+                                   "請先同步更多歷史資料，或縮短回測天數。")
     # Why each candidate left the run. Counting them under one label would have been a number
     # a reader cannot act on: "no bar at as_of" and "no outcome window after it" are
     # different facts about the cross-section.
@@ -280,6 +315,7 @@ def run_time_machine(
                               # window. Booking these under the AI threshold instead would call a
                               # refusal "the model said 3%" -- the substitution this epic exists to
                               # remove, one layer down. See docs/specs/unknown-is-not-zero-ml-features.md
+    failed = []             # an error of ours while this stock was scored; logged below
 
     print(f"[Analysis] Analyzing {len(candidates)} random candidates as of {as_of_date.date()}...")
     
@@ -287,16 +323,16 @@ def run_time_machine(
     
     def process_stock(stock):
         ticker = stock["ticker"] if "ticker" in stock else stock["code"]
+        # 1. Fetch/Load Data (bounded window for speed). Outside the try: an unreadable database is
+        # not a problem of this one stock and must end the run.
+        df_full = get_stock_frame(ticker)
+        if df_full.empty:
+            excluded_no_data.append(ticker)
+            return None
         try:
-            # 1. Name Lookup (Improved)
+            # 2. Name Lookup (Improved)
             name = stock.get("name") or ticker
-            
-            # 2. Fetch/Load Data (bounded window for speed)
-            df_full = get_stock_frame(ticker)
-            if df_full.empty:
-                excluded_no_data.append(ticker)
-                return None
-            
+
             # 3. Time Machine Slicing, by CALENDAR DATE rather than row offset.
             # `len(df) - days_ago` is a row offset, and row counts differ per ticker: halts
             # drop rows, stale tickers stop updating, partial backfills leave gaps. A ticker
@@ -331,7 +367,7 @@ def run_time_machine(
             if 'total_score_v2' not in df_past.columns:
                 return None
                 
-            total_score = float(df_past.iloc[-1]['total_score_v2'])
+            total_score = finite_or_none(df_past.iloc[-1]['total_score_v2'])
             
             # AI Probability (with version support)
             ai_result = predict_prob(df_past, version=version)
@@ -459,6 +495,7 @@ def run_time_machine(
             }
         except Exception as e:
             logger.warning("Backtest skipped %s: %s", ticker, e)
+            failed.append(ticker)
             return None
 
     results = []
@@ -474,26 +511,44 @@ def run_time_machine(
     df_res = pd.DataFrame(results)
     
     if df_res.empty:
-        # Carry the exclusion counts even here -- especially here. "No stocks met requirements"
+        without_prices = len(excluded) + len(excluded_no_data)
+        if failed and len(failed) + without_prices == len(candidates):
+            raise RuntimeError(f"Backtest failed for all {len(failed)} candidates with prices")
+        # Carry the exclusion counts even here -- especially here. "Nothing passed the threshold"
         # reads as "the strategy filtered everything out"; if the model actually refused to score
         # the whole cross-section, that is a different fact and the reader cannot act on the
         # first one. This branch used to discard all three counts.
-        return {
-            "error": "No stocks met requirements",
-            "summary": {"avg_return": 0, "win_rate": 0, "sniper_hit_rate": 0},
-            "simulated_date": as_of_date.strftime("%Y-%m-%d"),
-            "candidates_considered": len(candidates),
-            "excluded_no_data_at_as_of": len(excluded),
-            "excluded_no_price_rows": len(excluded_no_data),
-            "excluded_unscorable": len(excluded_unscorable),
-        }
-        
+        as_of_text = as_of_date.strftime("%Y-%m-%d")
+        if without_prices == len(candidates):
+            error_code = "no_data"
+            message = f"候選股票在 {as_of_text} 前後都沒有可用的價格資料，無法回測。請先同步資料，或改變回測天數。"
+        elif len(excluded_unscorable) + without_prices == len(candidates):
+            error_code = "no_picks"
+            message = (f"AI 模型無法為任何一檔候選股票算出機率。常見原因是 {as_of_text} 之前的歷史資料不足"
+                       f"（約需 {MIN_FEATURE_ROWS} 個交易日）。")
+        else:
+            error_code = "no_picks"
+            message = f"在 {as_of_text}，沒有任何一檔候選股票的 AI 機率達到 {BACKTEST_AI_THRESHOLD:.0%} 的門檻。"
+        return _failure(
+            error_code,
+            message,
+            simulated_date=as_of_text,
+            candidates_considered=len(candidates),
+            excluded_no_data_at_as_of=len(excluded),
+            excluded_no_price_rows=len(excluded_no_data),
+            excluded_unscorable=len(excluded_unscorable),
+        )
+
     df_res = df_res.sort_values(by="ai_prob_at_entry", ascending=False)
     
     # Top N for Concentrated Strategy
     top_n = max(1, int(limit)) if limit else 10
     top_picks = df_res.head(top_n).to_dict('records')
-     # Summary Stats for Top Picks
+    for pick in top_picks:
+        # pandas turns a None in a number column into NaN, which JSON cannot carry.
+        pick["rise_score_at_entry"] = finite_or_none(pick["rise_score_at_entry"])
+
+    # Summary Stats for Top Picks
     top_df = df_res.head(top_n)
     avg_return = float(top_df['actual_return'].mean())
     avg_net_return = float(top_df['net_return'].mean())
@@ -567,6 +622,7 @@ def run_time_machine(
         # The run's own as_of, not top_picks[0]'s date. A summary-level field must never be taken
         # from an arbitrary member of a collection.
         "simulated_date": as_of_date.strftime('%Y-%m-%d'),
+        "candidates_considered": len(candidates),
         "excluded_no_data_at_as_of": len(excluded),
         "excluded_no_price_rows": len(excluded_no_data),
         "excluded_unscorable": len(excluded_unscorable),
@@ -611,4 +667,4 @@ if __name__ == "__main__":
     # Test run
     print("Running test backtest (10 days ago)...")
     result = run_time_machine(days_ago=10)
-    print(result['summary'])
+    print(result.get('error') or result['summary'])
