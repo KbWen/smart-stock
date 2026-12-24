@@ -246,6 +246,20 @@ def test_both_detail_endpoints_return_the_same_scores(client, age):
     assert v4["total"] == 70.0 if age == "fresh" else v4["total"] > 0
 
 
+def test_legacy_analysis_does_not_use_an_average_that_does_not_exist(client):
+    """130 bars have no 240-day average; filled with 0 it made this a "Multi-Year Alignment"."""
+    days = pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=130).strftime("%Y-%m-%d")
+    conn = cdata.get_db_connection()
+    conn.executemany(
+        "INSERT INTO stock_history (ticker, date, open, high, low, close, volume) VALUES (?,?,?,?,?,?,?)",
+        [("2330", d, 100 + i, 101 + i, 99 + i, 100 + i, 1000) for i, d in enumerate(days)],
+    )
+    conn.commit()
+    conn.close()
+    analysis = client.get("/api/stock/2330").json()["score"]["analysis"]
+    assert analysis["trend"] == "Mid-term Bullish Trend."
+
+
 # --- Smart scan and verify ---------------------------------------------------------------------------
 
 

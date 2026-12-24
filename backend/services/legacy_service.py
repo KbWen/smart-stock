@@ -58,10 +58,11 @@ class LegacyStockDetailService:
             computed = df_for_model.iloc[-1]
             score = {part: finite_or_none(computed.get(f"{part}_v2"), 1) for part in parts}
 
-        prev_row = df.iloc[-2] if len(df) > 1 else df.iloc[-1]
+        # The unfilled rows here as well: with a missing 240-day average as 0, every rising stock with
+        # less than a year of prices is in a "Multi-Year Alignment".
         analysis_report = self.generate_analysis_report(
-            df.iloc[-1],
-            prev_row,
+            df_for_model.iloc[-1],
+            df_for_model.iloc[-2] if len(df) > 1 else df_for_model.iloc[-1],
             safe_float(score["trend_score"]),
             safe_float(score["momentum_score"]),
             safe_float(score["volatility_score"]),
