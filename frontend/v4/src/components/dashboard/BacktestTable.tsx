@@ -1,5 +1,6 @@
 import React, { memo } from 'react'
 import { TrendingUp, TrendingDown, Target, ShieldAlert } from 'lucide-react'
+import { formatDate } from '../../lib/format'
 
 export interface BacktestPick {
     ticker: string
@@ -71,11 +72,11 @@ const BacktestTable: React.FC<BacktestTableProps> = ({ picks }) => {
                                     </td>
                                     <td className="px-4 py-4">
                                         <div className="text-white">{pick.entry_price.toFixed(2)}</div>
-                                        <div className="text-[10px] text-dark-muted">{pick.entry_date}</div>
+                                        <div className="text-[10px] text-dark-muted">{formatDate(pick.entry_date)}</div>
                                     </td>
                                     <td className="px-4 py-4">
                                         <div className="text-white">{pick.current_price.toFixed(2)}</div>
-                                        <div className="text-[10px] text-dark-muted">{pick.exit_date || '—'}</div>
+                                        <div className="text-[10px] text-dark-muted">{formatDate(pick.exit_date)}</div>
                                     </td>
                                     <td className={`px-4 py-4 text-right font-mono font-bold ${netRet >= 0 ? 'text-red-500' : 'text-sniper-green'}`}>
                                         <div>{(netRet * 100).toFixed(2)}%</div>

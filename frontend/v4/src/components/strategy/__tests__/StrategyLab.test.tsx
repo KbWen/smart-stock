@@ -8,6 +8,7 @@
 import { render, screen, fireEvent } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import StrategyLab from '../StrategyLab'
+import { compareStrategies } from '../../../hooks/useStrategies'
 import type { Strategy, StrategyParams } from '../../../hooks/useStrategies'
 
 const updateStrategy = vi.fn(() => Promise.resolve())
@@ -71,5 +72,20 @@ describe('StrategyLab — manage (rename/delete)', () => {
         render(<StrategyLab currentParams={PARAMS} />)
         fireEvent.click(screen.getByLabelText('刪除 Tight'))
         expect(deleteStrategy).toHaveBeenCalledWith(2)
+    })
+})
+
+describe('StrategyLab — comparison that did not run', () => {
+    it('shows why and offers a retry', async () => {
+        vi.mocked(compareStrategies).mockRejectedValueOnce(Object.assign(new Error('Request failed'), { status: 429 }))
+        render(<StrategyLab currentParams={PARAMS} />)
+        fireEvent.click(screen.getByLabelText('選取 Balanced 進行比較'))
+        fireEvent.click(screen.getByLabelText('選取 Tight 進行比較'))
+        fireEvent.click(screen.getByText(/比較所選/))
+        expect(await screen.findByRole('alert')).toHaveTextContent('請求太頻繁')
+
+        fireEvent.click(screen.getByText('重試'))
+        expect(await screen.findByText('策略並排比較')).toBeTruthy()
+        expect(screen.queryByRole('alert')).toBeNull()
     })
 })

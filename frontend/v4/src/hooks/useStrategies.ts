@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { fetchJsonWithCache, invalidateApiCache, mutateJson } from '../lib/apiClient'
+import { describeRequestError, fetchJsonWithCache, invalidateApiCache, mutateJson } from '../lib/apiClient'
 
 /** The name of the seeded preset the UI highlights as a novice starting point. */
 export const SUGGESTED_DEFAULT_NAME = 'Balanced'
@@ -52,7 +52,9 @@ export interface CompareResultOk {
 export interface CompareResultError {
     id: number
     name: string
-    error: string
+    /** Why this strategy has no numbers, in plain Chinese; `error_code` is the token behind it. */
+    error?: string
+    error_code?: string
 }
 
 export type CompareResult = CompareResultOk | CompareResultError
@@ -63,7 +65,8 @@ export interface CompareResponse {
 }
 
 export function isCompareError(r: CompareResult): r is CompareResultError {
-    return typeof (r as CompareResultError).error === 'string'
+    const { error, error_code } = r as CompareResultError
+    return Boolean(error || error_code)
 }
 
 export interface StrategyPatch {
@@ -101,7 +104,7 @@ export function useStrategies(): UseStrategiesResult {
             const data = await fetchJsonWithCache<Strategy[]>('/api/strategies', 0, 0)
             setStrategies(Array.isArray(data) ? data : [])
         } catch (e) {
-            setError(e instanceof Error ? e.message : '無法載入策略')
+            setError(`策略清單載入失敗。${describeRequestError(e)}`)
             setStrategies([])
         } finally {
             setLoading(false)

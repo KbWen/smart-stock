@@ -139,7 +139,7 @@ const StrategyCompare: React.FC<StrategyCompareProps> = ({ results, context, onC
                         </tr>
                     </thead>
                     <tbody>
-                        {COMPARE_METRICS.map((def) => (
+                        {COMPARE_METRICS.map((def, row) => (
                             <tr key={def.key} className="border-t border-dark-border/40">
                                 <td className="p-2 align-top">
                                     <div className="text-white">{def.label}</div>
@@ -148,19 +148,30 @@ const StrategyCompare: React.FC<StrategyCompareProps> = ({ results, context, onC
                                         {def.plain}
                                     </div>
                                 </td>
-                                {results.map((r) => (
-                                    <td
-                                        key={r.id}
-                                        // Neutral color only — never comparative green/red across columns.
-                                        className="p-2 text-right align-top font-mono text-white"
-                                    >
-                                        {isCompareError(r) ? (
-                                            <span className="text-dark-muted">回測失敗</span>
-                                        ) : (
-                                            readMetric(r.summary, def)
-                                        )}
-                                    </td>
-                                ))}
+                                {results.map((r) => {
+                                    if (isCompareError(r)) {
+                                        // One reason for the whole column instead of a number per metric.
+                                        return row === 0 ? (
+                                            <td
+                                                key={r.id}
+                                                rowSpan={COMPARE_METRICS.length}
+                                                className="min-w-[8rem] border-l border-dark-border/40 bg-dark-bg/40 p-2 text-right align-top text-xs text-dark-muted"
+                                            >
+                                                <div className="font-semibold text-dark-text">回測失敗</div>
+                                                <div className="mt-1 leading-relaxed">{r.error || '伺服器沒有說明原因。'}</div>
+                                            </td>
+                                        ) : null
+                                    }
+                                    return (
+                                        <td
+                                            key={r.id}
+                                            // Neutral color only — never comparative green/red across columns.
+                                            className="p-2 text-right align-top font-mono text-white"
+                                        >
+                                            {readMetric(r.summary, def)}
+                                        </td>
+                                    )
+                                })}
                             </tr>
                         ))}
                     </tbody>

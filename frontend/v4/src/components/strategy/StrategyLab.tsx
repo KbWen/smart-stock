@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react'
 import { Check, Pencil, Star, Trash2, X } from 'lucide-react'
 import { SUGGESTED_DEFAULT_NAME, compareStrategies, useStrategies } from '../../hooks/useStrategies'
 import type { CompareResponse, StrategyParams } from '../../hooks/useStrategies'
+import { describeRequestError } from '../../lib/apiClient'
 import StrategyCompare from './StrategyCompare'
 
 const MAX_COMPARE = 4
@@ -16,7 +17,7 @@ function summarize(params: StrategyParams): string {
 }
 
 const StrategyLab: React.FC<StrategyLabProps> = ({ currentParams }) => {
-    const { strategies, loading, error, createStrategy, updateStrategy, deleteStrategy } = useStrategies()
+    const { strategies, loading, error, reload, createStrategy, updateStrategy, deleteStrategy } = useStrategies()
 
     const [name, setName] = useState<string>('')
     const [saving, setSaving] = useState<boolean>(false)
@@ -93,7 +94,7 @@ const StrategyLab: React.FC<StrategyLabProps> = ({ currentParams }) => {
             const data = await compareStrategies(selected)
             setCompareData(data)
         } catch (e) {
-            setCompareError(e instanceof Error ? e.message : '比較失敗，請稍後再試')
+            setCompareError(`比較沒有完成：${describeRequestError(e)}`)
         } finally {
             setComparing(false)
         }
@@ -133,7 +134,12 @@ const StrategyLab: React.FC<StrategyLabProps> = ({ currentParams }) => {
             {loading ? (
                 <p className="text-xs text-dark-muted">載入策略中…</p>
             ) : error ? (
-                <p className="text-xs text-red-400">{error}</p>
+                <p className="text-xs text-red-400">
+                    {error}
+                    <button type="button" onClick={() => void reload()} className="ml-2 underline underline-offset-2 hover:text-red-300">
+                        重試
+                    </button>
+                </p>
             ) : strategies.length === 0 ? (
                 <p className="text-xs text-dark-muted">尚無策略。先儲存一組參數，或稍候載入預設策略。</p>
             ) : (
@@ -238,7 +244,14 @@ const StrategyLab: React.FC<StrategyLabProps> = ({ currentParams }) => {
                     <span className="text-[11px] text-dark-muted">勾選 2–4 個策略以並排比較</span>
                 )}
             </div>
-            {compareError && <p className="text-xs text-red-400">{compareError}</p>}
+            {compareError && (
+                <p role="alert" className="text-xs text-red-400">
+                    {compareError}
+                    <button type="button" onClick={() => void handleCompare()} disabled={selected.length < 2} className="ml-2 underline underline-offset-2 hover:text-red-300">
+                        重試
+                    </button>
+                </p>
+            )}
 
             {compareData && (
                 <StrategyCompare
