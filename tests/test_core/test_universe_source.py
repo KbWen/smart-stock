@@ -142,3 +142,69 @@ def test_build_universe_live_fetch_when_not_injected(monkeypatch):
     # every entry carries market + kind
     assert all(r["market"] in ("上市", "上櫃") for r in universe)
     assert all(r["kind"] in ("股票", "ETF") for r in universe)
+
+
+# --- A market without rows (docs/specs/data-freshness-and-failures.md, rule 20) ---
+
+TWSE_HEADER = TWSE_CSV.splitlines()[0] + "\n"
+TPEX_HEADER = "\n".join(TPEX_CSV.splitlines()[:4]) + "\n"
+
+
+@pytest.mark.parametrize("twse, tpex", [
+    (TWSE_CSV, TPEX_HEADER), (TWSE_CSV, ""), (TWSE_HEADER, TPEX_CSV),
+])
+def test_half_a_list_is_not_a_list(monkeypatch, twse, tpex):
+    _patch_get(monkeypatch, twse_text=twse, tpex_bytes=tpex.encode("cp950"))
+    with pytest.raises(ValueError):
+        us.build_universe(twstock_module=None)
+
+
+def test_half_a_list_is_neither_cached_nor_kept_in_place_of_a_good_one(monkeypatch, tmp_path):
+    import json
+    import os
+    import core.config
+    from core import data
+
+    cache = tmp_path / "list.json"
+    good = [{"code": "6488", "name": "環球晶", "market": "上櫃", "kind": "股票"}]
+    cache.write_text(json.dumps(good, ensure_ascii=False), encoding="utf-8")
+    os.utime(cache, (0, 0))
+    monkeypatch.setattr(core.config, "STOCK_LIST_CACHE", str(cache))
+    monkeypatch.setattr(data, "_tw_stocks_cache", {"data": None, "last_updated": 0, "name_map": None})
+    monkeypatch.setattr(data, "twstock", None)
+    monkeypatch.setattr(data, "_universe_source", us)
+    _patch_get(monkeypatch, tpex_bytes=TPEX_HEADER.encode("cp950"))
+
+    assert data.get_all_tw_stocks() == good
+    assert json.loads(cache.read_text(encoding="utf-8")) == good
+
+
+def test_tpex_uses_the_last_day_with_quotes(monkeypatch):
+    """Before the close, on a weekend and on a holiday the reply for today is only a header."""
+    class Sunday(us.datetime):
+        @classmethod
+        def now(cls):
+            return cls(2026, 12, 20)
+
+    asked = []
+
+    def fake_get(url, *args, **kwargs):
+        asked.append(url.split("d=")[1].split("&")[0])
+        text = TPEX_CSV if asked[-1] == "115/12/17" else TPEX_HEADER
+        return _FakeResp(content=text.encode("cp950"))
+
+    monkeypatch.setattr(us, "datetime", Sunday)
+    monkeypatch.setattr(us.requests, "get", fake_get)
+    assert {r["code"] for r in us.fetch_tpex_otc()} == {"6488", "006201"}
+    assert asked == ["115/12/18", "115/12/17"]  # Friday, then Thursday
+
+    asked.clear()
+    assert us.fetch_tpex_otc(roc_date="115/12/18") == []
+    assert asked == ["115/12/18"]
+
+
+def test_tpex_gives_up_after_the_longest_closure(monkeypatch):
+    calls = []
+    monkeypatch.setattr(us.requests, "get", lambda url, **_k: calls.append(url) or _FakeResp(content=b""))
+    assert us.fetch_tpex_otc() == []
+    assert len(calls) == 10
