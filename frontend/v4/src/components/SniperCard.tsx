@@ -16,7 +16,9 @@ const SniperCard: React.FC<SniperCardProps> = ({ ticker }) => {
         loading,
         error,
         recommendationBadge,
-        isDbStale,
+        history,
+        priceDate,
+        isPriceOld,
         handleRefetch
     } = useStockAnalysis(ticker)
 
@@ -36,7 +38,7 @@ const SniperCard: React.FC<SniperCardProps> = ({ ticker }) => {
         return (
             <div className="sticky top-24 flex min-h-[400px] flex-col items-center justify-center gap-4 glass-card p-8 text-dark-muted transition-all duration-300 hover:shadow-[0_0_25px_rgba(16,185,129,0.1)] hover:border-sniper-green/20 hover:scale-[1.002]">
                 <Loader2 size={40} className="animate-spin text-sniper-green" />
-                <p className="animate-pulse text-sm font-medium">正在掃描 {ticker} 的 AI 模型…</p>
+                <p className="animate-pulse text-sm font-medium">正在載入 {ticker} 的資料…</p>
             </div>
         )
     }
@@ -67,18 +69,19 @@ const SniperCard: React.FC<SniperCardProps> = ({ ticker }) => {
                 name={data.name}
                 price={data.price}
                 recommendation={recommendationBadge}
-                updatedAt={data.updated_at}
+                priceDate={priceDate}
+                calculatedAt={data.updated_at}
             />
 
-            {isDbStale && (
-                <div className="mb-4 flex items-center justify-between rounded border border-yellow-500/20 bg-yellow-500/10 px-3 py-2 text-xs text-yellow-400">
-                    <span>資料非當日，可能存在延遲。</span>
+            {isPriceOld && (
+                <div className="mb-4 flex items-center justify-between gap-2 rounded border border-yellow-500/20 bg-yellow-500/10 px-3 py-2 text-xs text-yellow-400">
+                    <span>這檔股票的股價停在 {priceDate}，之後已有交易日收盤。同步資料庫後才會更新。</span>
                     <button
                         type="button"
                         onClick={() => { void handleRefetch() }}
-                        className="inline-flex items-center gap-1 rounded border border-yellow-500/30 px-2 py-1 hover:bg-yellow-500/10 transition-colors"
+                        className="inline-flex shrink-0 items-center gap-1 rounded border border-yellow-500/30 px-2 py-1 hover:bg-yellow-500/10 transition-colors"
                     >
-                        <RefreshCw size={12} /> 重新抓取
+                        <RefreshCw size={12} /> 重新載入
                     </button>
                 </div>
             )}
@@ -92,12 +95,9 @@ const SniperCard: React.FC<SniperCardProps> = ({ ticker }) => {
                     modelHealth={data.model_health}
                 />
 
-                <PriceSignalChart ticker={ticker} />
+                <PriceSignalChart ticker={ticker} history={history} />
 
-                <AIAnalyst
-                    summary={data.analyst_summary}
-                    signals={data.signals}
-                />
+                <AIAnalyst summary={data.analyst_summary} />
             </div>
         </div>
     )

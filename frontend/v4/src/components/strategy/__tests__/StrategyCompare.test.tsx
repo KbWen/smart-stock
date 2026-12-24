@@ -73,4 +73,23 @@ describe('StrategyCompare — honesty UX', () => {
             expect(cell.className).not.toMatch(/text-(red|green|sniper-green)/)
         })
     })
+
+    // docs/specs/data-freshness-and-failures.md rule 16
+    it('shows the reason of a strategy without a result, and no number for it', () => {
+        const reason = '沒有訓練好的 AI 模型，無法回測。'
+        const results: CompareResult[] = [
+            RESULTS[0],
+            // The numbers of a run that could not happen must not be shown.
+            { id: 3, name: 'Tight', error: reason, error_code: 'no_model', summary: { avg_net_return: 0 } } as CompareResult,
+            // Crashed or timed out: the server's text for this is English and has no code.
+            { id: 4, name: 'Odd', error: 'backtest failed for this strategy', error_code: null },
+        ]
+        render(<StrategyCompare results={results} context={CONTEXT} onClose={vi.fn()} />)
+        expect(screen.getByText(reason)).toBeTruthy()
+        expect(screen.getByText('回測執行時發生錯誤或逾時，請稍後再試。')).toBeTruthy()
+        expect(screen.queryByText(/backtest failed/)).toBeNull()
+        expect(screen.getAllByText('回測失敗')).toHaveLength(2)
+        expect(screen.queryByText('0.00%')).toBeNull()
+        expect(screen.getByText('8.00%')).toBeTruthy()
+    })
 })

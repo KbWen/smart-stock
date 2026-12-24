@@ -1,4 +1,4 @@
-import React, { Suspense, useMemo, useState } from 'react'
+import React, { Suspense, useEffect, useMemo, useState } from 'react'
 import ErrorBoundary from '../components/ErrorBoundary'
 import { Info } from 'lucide-react'
 import Tooltip from '../components/Tooltip'
@@ -11,6 +11,8 @@ import BacktestTable from '../components/dashboard/BacktestTable'
 import type { BacktestPick } from '../components/dashboard/BacktestTable'
 import StrategyLab from '../components/strategy/StrategyLab'
 import type { StrategyParams } from '../hooks/useStrategies'
+import { describeRequestError } from '../lib/apiClient'
+import { UNKNOWN, formatNumber, formatRatio } from '../lib/format'
 
 interface ModelVersion {
     version: string
@@ -18,18 +20,18 @@ interface ModelVersion {
 }
 
 interface BacktestSummary {
-    avg_return: number
-    win_rate: number
-    sniper_hit_rate: number
-    sniper_hits: number
-    sniper_stops: number
-    profit_factor: number | null
-    avg_net_return?: number
-    net_win_rate?: number
+    avg_return?: number | null
+    win_rate?: number | null
+    sniper_hit_rate?: number | null
+    sniper_hits?: number | null
+    sniper_stops?: number | null
+    profit_factor?: number | null
+    avg_net_return?: number | null
+    net_win_rate?: number | null
     sharpe_ratio?: number | null
-    worst_drawdown?: number
+    worst_drawdown?: number | null
     net_profit_factor?: number | null
-    avg_max_drawdown?: number
+    avg_max_drawdown?: number | null
 }
 
 interface BacktestHistoryPoint {
@@ -38,8 +40,10 @@ interface BacktestHistoryPoint {
 }
 
 interface BacktestResponse {
+    /** Why the run has no numbers, in plain Chinese; `error_code` is the token behind it. */
     error?: string
-    summary: BacktestSummary
+    error_code?: string
+    summary?: BacktestSummary
     history?: BacktestHistoryPoint[]
     top_picks?: BacktestPick[]
     /** The run's single entry date. Every pick is anchored to it. */
@@ -58,7 +62,8 @@ interface BacktestResponse {
     model_temporal_scope?: 'in_sample' | 'as_of_model' | 'unknown'
 }
 
-const fallbackVersion: ModelVersion[] = [{ version: 'v4.1.0-lite', timestamp: '2024-03-24' }]
+/** A slider sends a change per step; the run starts this long after the last one. */
+const RUN_DELAY_MS = 600
 
 const Backtest: React.FC = () => {
     const [selectedVersion, setSelectedVersion] = useState<string>('latest')
@@ -71,8 +76,7 @@ const Backtest: React.FC = () => {
     const [holdingDays, setHoldingDays] = useState<number>(20)
     const [showSettings, setShowSettings] = useState<boolean>(false)
 
-    const { data: versions } = useCachedApi<ModelVersion[]>('/api/models', {
-        fallbackData: fallbackVersion,
+    const { data: versions, error: versionsError } = useCachedApi<ModelVersion[]>('/api/models', {
         ttlMs: 60_000,
         throttleMs: 1_000,
     })
@@ -83,16 +87,39 @@ const Backtest: React.FC = () => {
     )
 
     const endpoint = `/api/backtest?days=${days}&version=${selectedVersion}&commission_rate=${commissionRate}&tax_rate=${taxRate}&slippage_rate=${slippageRate}&target_gain=${targetGain}&stop_loss=${stopLoss}&holding_days=${holdingDays}`
-    const { data, loading, isPlaceholder, refetch } = useCachedApi<BacktestResponse>(endpoint, {
+    // `endpoint` follows the controls at once, `runEndpoint` is what was last asked of the server.
+    const [runEndpoint, setRunEndpoint] = useState<string>(endpoint)
+    const runPending = endpoint !== runEndpoint
+    useEffect(() => {
+        if (endpoint === runEndpoint) return
+        const timer = setTimeout(() => setRunEndpoint(endpoint), RUN_DELAY_MS)
+        return () => clearTimeout(timer)
+    }, [endpoint, runEndpoint])
+
+    const { data: result, loading, error, isPlaceholder, refetch } = useCachedApi<BacktestResponse>(runEndpoint, {
         ttlMs: 20_000,
         throttleMs: 600,
     })
+    // The result of the former parameters stays on screen, muted and named as such, while the next
+    // run is on its way. It goes when that run fails: then nothing here belongs to the parameters.
+    const [lastResult, setLastResult] = useState<BacktestResponse | null>(null)
+    const data = isPlaceholder ? (loading ? lastResult : null) : result
+    if (data !== lastResult) setLastResult(data)
+    const busy = loading || runPending
+    const requestError = busy ? null : error
+    // The numbers on screen belong to the parameters on screen.
+    const isCurrent = !runPending && !isPlaceholder
 
-    const winCount = useMemo(() => {
-        const winRate = data?.summary?.win_rate || 0
-        const picksCount = data?.top_picks?.length || 10
-        return (winRate * picksCount).toFixed(0)
-    }, [data?.summary?.win_rate, data?.top_picks?.length])
+    const runNow = (): void => {
+        if (runPending) setRunEndpoint(endpoint)
+        else void refetch()
+    }
+
+    const summary = data?.summary
+    const netReturn = summary?.avg_net_return ?? summary?.avg_return
+    const netProfitFactor = summary?.net_profit_factor ?? summary?.profit_factor
+    const picksCount = data?.top_picks?.length ?? 0
+    const settledPicks = (summary?.sniper_hits ?? 0) + (summary?.sniper_stops ?? 0)
 
     const currentParams: StrategyParams = useMemo(
         () => ({
@@ -107,8 +134,6 @@ const Backtest: React.FC = () => {
         [targetGain, stopLoss, holdingDays, commissionRate, taxRate, slippageRate, days],
     )
 
-    const showLoadingOverlay = loading && isPlaceholder
-
     return (
         <div className="space-y-6 animate-fade-in">
             <ModelHealthBanner health={marketData?.model_health} />
@@ -122,6 +147,9 @@ const Backtest: React.FC = () => {
                             <option key={model.version} value={model.version}>{model.version}</option>
                         ))}
                     </select>
+                    {versionsError && !versions && (
+                        <span className="text-xs text-red-300">模型清單載入失敗，只能使用最新模型。</span>
+                    )}
 
                     <select value={days} onChange={(event) => setDays(Number(event.target.value))} className="rounded-lg border border-dark-border bg-dark-card p-2 text-sm text-white outline-none focus:border-sniper-green focus:ring-sniper-green">
                         <option value={10}>10 個交易日前</option>
@@ -130,7 +158,7 @@ const Backtest: React.FC = () => {
                         <option value={90}>90 個交易日前</option>
                     </select>
 
-                    <button type="button" onClick={() => void refetch()} disabled={loading} className="rounded-lg bg-sniper-green px-4 py-2 text-sm uppercase tracking-wider text-black transition-colors disabled:opacity-50">
+                    <button type="button" onClick={runNow} disabled={loading} className="rounded-lg bg-sniper-green px-4 py-2 text-sm uppercase tracking-wider text-black transition-colors disabled:opacity-50">
                         {loading ? '執行中…' : '執行回測'}
                     </button>
                 </div>
@@ -260,20 +288,42 @@ const Backtest: React.FC = () => {
 
             <StrategyLab currentParams={currentParams} />
 
-            {!data ? (
-                <div className="rounded-xl border border-dark-border bg-dark-card p-8 text-center text-dark-muted">
-                    {loading ? '回測執行中...' : '無法載入回測資料，請點擊 Run Backtest 或確認後端運作後重試。'}
+            {requestError && (
+                <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-500/50 bg-red-900/20 p-4 text-sm text-red-200">
+                    <span>
+                        回測沒有完成：{describeRequestError(requestError)}
+                        {data && ' 以下是同一組參數稍早的結果。'}
+                    </span>
+                    <button type="button" onClick={runNow} className="rounded border border-red-500/50 px-3 py-1 text-xs font-semibold transition-colors hover:bg-red-500/10">
+                        重試
+                    </button>
                 </div>
-            ) : data.error ? (
-                <div className="rounded-lg border border-red-500/50 bg-red-900/20 p-4 text-red-200">{data.error}</div>
+            )}
+
+            {data && !isCurrent && (
+                <div role="status" className="rounded-lg border border-yellow-500/30 bg-yellow-500/10 px-4 py-2 text-sm text-yellow-300">
+                    參數已變更，以下仍是先前參數的結果，正在重新計算…
+                </div>
+            )}
+
+            {!data ? (
+                !requestError && (
+                    <div className="rounded-xl border border-dark-border bg-dark-card p-8 text-center text-dark-muted">
+                        回測執行中…
+                    </div>
+                )
+            ) : data.error || data.error_code || !summary ? (
+                <div className={`rounded-lg border border-red-500/50 bg-red-900/20 p-4 text-red-200 ${isCurrent ? '' : 'opacity-40'}`}>
+                    {data.error || '這次回測沒有產生結果，伺服器沒有說明原因。'}
+                </div>
             ) : (
-                <>
+                <div className={`space-y-6 transition-opacity duration-300 ${isCurrent ? '' : 'opacity-40'}`} aria-busy={!isCurrent}>
                     {data.model_temporal_scope === 'in_sample' && (
                         // Deliberately slate, not orange: ModelHealthBanner above already owns
                         // orange for "something is wrong with the model", and this is a different
                         // statement — the numbers are real, they just measure hindsight. Two
                         // identical orange blocks would train users to ignore both.
-                        <div className="mb-4 rounded-xl border border-slate-500/40 bg-slate-500/10 p-4 text-[11px] leading-relaxed text-slate-300">
+                        <div className="rounded-xl border border-slate-500/40 bg-slate-500/10 p-4 text-[11px] leading-relaxed text-slate-300">
                             <strong className="text-slate-100">這是「事後回顧」，不是預測能力的證據。</strong>
                             評分用的 AI 模型，其訓練資料涵蓋了這段被回測的期間 —— 也就是說模型在被評分之前，
                             就已經看過這段時間的結果。下面的數字衡量的是<strong className="text-slate-100">模型對看過的資料的辨識力</strong>，
@@ -284,7 +334,7 @@ const Backtest: React.FC = () => {
                         unconditionally. Nesting it inside the banner above meant it would vanish
                         the moment a run reported as_of_model. */}
                     {(!!data.excluded_no_price_rows || !!data.excluded_no_data_at_as_of) && (
-                        <div className="mb-4 rounded-xl border border-dark-border bg-dark-card p-4 text-[11px] leading-relaxed text-dark-muted">
+                        <div className="rounded-xl border border-dark-border bg-dark-card p-4 text-[11px] leading-relaxed text-dark-muted">
                             這次橫斷面實際只納入 <strong className="text-dark-text">{data.candidate_pool_size ?? 0}</strong> 檔。
                             {!!data.excluded_no_price_rows && (
                                 <> 另有 <strong className="text-dark-text">{data.excluded_no_price_rows}</strong> 檔候選在資料庫裡完全沒有價格資料</>
@@ -296,75 +346,70 @@ const Backtest: React.FC = () => {
                             ，皆已排除。樣本越薄，下面每個數字的不確定性越大。
                         </div>
                     )}
-                    <div className={`grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6 transition-opacity duration-300 ${showLoadingOverlay ? 'opacity-20 pointer-events-none' : 'opacity-100'}`}>
+                    <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
                         {/* 1. Avg Net Return */}
                         <div className="rounded-xl border border-dark-border bg-dark-card p-4 shadow-lg relative overflow-hidden">
-                            {showLoadingOverlay && <div className="absolute inset-0 bg-dark-card/50 flex items-center justify-center animate-pulse" />}
                             <div className="mb-1 flex items-center gap-1">
                                 <p className="text-[10px] font-semibold uppercase tracking-wider text-dark-muted">平均淨報酬 (Net ROI)</p>
                                 <Tooltip content="扣除交易手續費與稅金後的平均報酬率。"><Info size={12} className="text-dark-muted opacity-50" /></Tooltip>
                             </div>
-                            <p className={`text-2xl font-bold ${(data.summary?.avg_net_return ?? data.summary?.avg_return ?? 0) >= 0 ? 'text-red-500' : 'text-sniper-green'}`}>{(((data.summary?.avg_net_return ?? data.summary?.avg_return ?? 0) * 100)).toFixed(2)}%</p>
-                            <p className="mt-1 text-[10px] text-dark-muted">原始報酬: {((data.summary?.avg_return || 0) * 100).toFixed(2)}%</p>
+                            <p className={`text-2xl font-bold ${netReturn == null ? 'text-dark-muted' : netReturn >= 0 ? 'text-red-500' : 'text-sniper-green'}`}>{formatRatio(netReturn, 2)}</p>
+                            <p className="mt-1 text-[10px] text-dark-muted">原始報酬: {formatRatio(summary.avg_return, 2)}</p>
                         </div>
 
                         {/* 2. Net Win Rate */}
                         <div className="rounded-xl border border-dark-border bg-dark-card p-4 shadow-lg relative overflow-hidden">
-                            {showLoadingOverlay && <div className="absolute inset-0 bg-dark-card/50 flex items-center justify-center animate-pulse" />}
                             <div className="mb-1 flex items-center gap-1">
                                 <p className="text-[10px] font-semibold uppercase tracking-wider text-dark-muted">淨勝率 (Net Win Rate)</p>
                                 <Tooltip content="扣除交易摩擦後報酬大於 0 的標的佔比。"><Info size={12} className="text-dark-muted opacity-50" /></Tooltip>
                             </div>
-                            <p className="text-2xl font-bold text-blue-400">{((data.summary?.net_win_rate ?? data.summary?.win_rate ?? 0) * 100).toFixed(1)}%</p>
-                            <p className="mt-1 text-[10px] text-dark-muted">原始勝率: {((data.summary?.win_rate || 0) * 100).toFixed(1)}% ({winCount}/{data.top_picks?.length || 10})</p>
+                            <p className="text-2xl font-bold text-blue-400">{formatRatio(summary.net_win_rate ?? summary.win_rate)}</p>
+                            <p className="mt-1 text-[10px] text-dark-muted">原始勝率: {formatRatio(summary.win_rate)}{summary.win_rate != null && picksCount > 0 && ` (${Math.round(summary.win_rate * picksCount)}/${picksCount})`}</p>
                         </div>
 
                         {/* 3. Sniper Hit Rate */}
                         <div className="rounded-xl border border-dark-border bg-dark-card p-4 shadow-lg relative overflow-hidden">
-                            {showLoadingOverlay && <div className="absolute inset-0 bg-dark-card/50 flex items-center justify-center animate-pulse" />}
                             <div className="mb-1 flex items-center gap-1">
                                 <p className="text-[10px] font-semibold uppercase tracking-wider text-dark-muted">🎯 狙擊命中率</p>
                                 <Tooltip content={`進場後先觸發 +${(targetGain * 100).toFixed(0)}% 停利目標 vs 先觸發 -${(stopLoss * 100).toFixed(0)}% 停損的比例。`}><Info size={12} className="text-dark-muted opacity-50" /></Tooltip>
                             </div>
-                            <p className={`text-2xl font-bold ${(data.summary?.sniper_hit_rate || 0) >= 0.5 ? 'text-sniper-gold' : 'text-dark-muted'}`}>{((data.summary?.sniper_hit_rate || 0) * 100).toFixed(1)}%</p>
-                            <p className="mt-1 text-[10px] text-dark-muted">HIT {data.summary?.sniper_hits || 0} / STOP {data.summary?.sniper_stops || 0}</p>
+                            {/* Without a single HIT or STOP there is no rate, not a rate of 0%. */}
+                            <p className={`text-2xl font-bold ${(summary.sniper_hit_rate ?? 0) >= 0.5 ? 'text-sniper-gold' : 'text-dark-muted'}`}>{settledPicks > 0 ? formatRatio(summary.sniper_hit_rate) : UNKNOWN}</p>
+                            <p className="mt-1 text-[10px] text-dark-muted">HIT {formatNumber(summary.sniper_hits, 0)} / STOP {formatNumber(summary.sniper_stops, 0)}</p>
                         </div>
 
                         {/* 4. Sharpe Ratio */}
                         <div className="rounded-xl border border-dark-border bg-dark-card p-4 shadow-lg relative overflow-hidden">
-                            {showLoadingOverlay && <div className="absolute inset-0 bg-dark-card/50 flex items-center justify-center animate-pulse" />}
                             <div className="mb-1 flex items-center gap-1">
                                 <p className="text-[10px] font-semibold uppercase tracking-wider text-dark-muted">報酬風險比 (單期)</p>
                                 <Tooltip content="本期 Top picks 淨報酬的平均 ÷ 標準差（單期、未年化、未扣無風險利率）。數值越高代表報酬相對其波動越穩定；與年化夏普值不可直接比較。"><Info size={12} className="text-dark-muted opacity-50" /></Tooltip>
                             </div>
-                            <p className={`text-2xl font-bold ${(data.summary?.sharpe_ratio || 0) >= 1.0 ? 'text-purple-400' : 'text-dark-muted'}`}>{data.summary?.sharpe_ratio != null ? data.summary.sharpe_ratio.toFixed(2) : '—'}</p>
+                            <p className={`text-2xl font-bold ${(summary.sharpe_ratio ?? 0) >= 1.0 ? 'text-purple-400' : 'text-dark-muted'}`}>{formatNumber(summary.sharpe_ratio, 2)}</p>
                             <p className="mt-1 text-[10px] text-dark-muted">平均淨報酬 / 標準差（單期）</p>
                         </div>
 
                         {/* 5. Net Profit Factor */}
                         <div className="rounded-xl border border-dark-border bg-dark-card p-4 shadow-lg relative overflow-hidden">
-                            {showLoadingOverlay && <div className="absolute inset-0 bg-dark-card/50 flex items-center justify-center animate-pulse" />}
                             <div className="mb-1 flex items-center gap-1">
                                 <p className="text-[10px] font-semibold uppercase tracking-wider text-dark-muted">淨獲利因子</p>
                                 <Tooltip content="淨總獲利 ÷ 淨總虧損。大於 1.5 代表策略具備明顯交易優勢。"><Info size={12} className="text-dark-muted opacity-50" /></Tooltip>
                             </div>
-                            <p className={`text-2xl font-bold ${(data.summary?.net_profit_factor ?? data.summary?.profit_factor ?? 0) >= 1.5 ? 'text-sniper-green' : 'text-dark-muted'}`}>{data.summary?.net_profit_factor ?? data.summary?.profit_factor ?? '—'}</p>
-                            <p className="mt-1 text-[10px] text-dark-muted">原始因子: {data.summary?.profit_factor || '—'}</p>
+                            <p className={`text-2xl font-bold ${(netProfitFactor ?? 0) >= 1.5 ? 'text-sniper-green' : 'text-dark-muted'}`}>{formatNumber(netProfitFactor, 2)}</p>
+                            <p className="mt-1 text-[10px] text-dark-muted">原始因子: {formatNumber(summary.profit_factor, 2)}</p>
                         </div>
 
                         {/* 6. Worst Drawdown */}
                         <div className="rounded-xl border border-dark-border bg-dark-card p-4 shadow-lg relative overflow-hidden">
-                            {showLoadingOverlay && <div className="absolute inset-0 bg-dark-card/50 flex items-center justify-center animate-pulse" />}
                             <div className="mb-1 flex items-center gap-1">
                                 <p className="text-[10px] font-semibold uppercase tracking-wider text-dark-muted">最差單股回撤</p>
                                 <Tooltip content="所有 Top Picks 中，表現最差的個股在持股期間的最大下跌百分比。"><Info size={12} className="text-dark-muted opacity-50" /></Tooltip>
                             </div>
-                            <p className="text-2xl font-bold text-red-400">{data.summary?.worst_drawdown != null ? `${data.summary.worst_drawdown.toFixed(1)}%` : '—'}</p>
-                            <p className="mt-1 text-[10px] text-dark-muted">平均回撤: {data.summary?.avg_max_drawdown != null ? `${data.summary.avg_max_drawdown.toFixed(1)}%` : '—'}</p>
+                            <p className="text-2xl font-bold text-red-400">{formatNumber(summary.worst_drawdown)}{summary.worst_drawdown != null && '%'}</p>
+                            <p className="mt-1 text-[10px] text-dark-muted">平均回撤: {formatNumber(summary.avg_max_drawdown)}{summary.avg_max_drawdown != null && '%'}</p>
                         </div>
                     </div>
 
-                    <div className={`transition-opacity duration-300 ${showLoadingOverlay ? 'opacity-20' : 'opacity-100'}`}>
+                    <div>
                         <ErrorBoundary>
                         <Suspense fallback={<div className="rounded-xl border border-dark-border bg-dark-card p-6 text-dark-muted">Loading chart...</div>}>
                             {data.history && data.history.length > 0 ? <BacktestEquityChart history={data.history} /> : null}
@@ -375,7 +420,7 @@ const Backtest: React.FC = () => {
                             <BacktestTable picks={data.top_picks} />
                         )}
                     </div>
-                </>
+                </div>
             )}
         </div>
     )

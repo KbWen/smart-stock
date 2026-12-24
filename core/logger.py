@@ -1,5 +1,8 @@
 import logging
 import os
+import queue
+import threading
+import time
 from logging.handlers import RotatingFileHandler
 from datetime import datetime
 from core import config
@@ -15,6 +18,8 @@ LOG_FILE = os.path.join(LOGS_DIR, "app.log")
 # unset (the default), alerting is a silent no-op. We do not claim to alert when
 # there is no sink (honesty-first).
 ALERT_WEBHOOK_URL = os.getenv("ALERT_WEBHOOK_URL", "")
+ALERTS_PER_MINUTE = 10    # a sync without a network logs one error per stock
+ALERT_EXIT_WAIT = 5.0     # seconds the process may wait at exit for alerts still being sent
 
 def setup_logger(name=__name__):
     """Sets up a logger with rotating file handler and console output."""
@@ -39,10 +44,9 @@ def setup_logger(name=__name__):
         console_handler.setFormatter(console_formatter)
         logger.addHandler(console_handler)
 
-    return logger
+        logger.addHandler(alert_handler)
 
-# Singleton-like default logger
-default_logger = setup_logger("sniper")
+    return logger
 
 def send_alert(message, level="ERROR"):
     """
@@ -64,12 +68,68 @@ def send_alert(message, level="ERROR"):
         pass
 
 class AlertHandler(logging.Handler):
-    """Custom handler to trigger alerts on high-level logs."""
-    def emit(self, record):
-        if record.levelno >= logging.ERROR:
-            send_alert(self.format(record), level=record.levelname)
+    """Sends ERROR and CRITICAL records to the alert webhook, one alert per record.
 
-# Add AlertHandler to default_logger
+    A background thread does the sending, so that a slow webhook does not hold up the
+    request or sync that logged the error. Above ALERTS_PER_MINUTE the rest is counted
+    and the number sent along. Only the message is sent; the traceback stays in the log.
+    """
+    def __init__(self):
+        super().__init__(level=logging.ERROR)
+        self._queue = queue.Queue()
+        self._worker = None
+        self._window_start = 0.0
+        self._in_window = 0
+        self._unsent = 0
+
+    def emit(self, record):
+        # A child logger hands its record to the parent logger, which has this handler too.
+        if not ALERT_WEBHOOK_URL or getattr(record, "alerted", False):
+            return
+        if threading.current_thread() is self._worker:  # an error while sending an alert
+            return
+        try:
+            record.alerted = True
+            now = time.monotonic()
+            if not self._window_start or now - self._window_start >= 60:
+                self._window_start, self._in_window = now, 0
+            self._in_window += 1
+            if self._in_window > ALERTS_PER_MINUTE:
+                self._unsent += 1
+                return
+            message = f"{record.name} - {record.getMessage()}"
+            if self._unsent:
+                message += f" (+{self._unsent} earlier errors, see logs/app.log)"
+                self._unsent = 0
+            self._send_later(message, record.levelname)
+        except Exception:
+            self.handleError(record)
+
+    def _send_later(self, message, level):
+        if self._worker is None:
+            self._worker = threading.Thread(target=self._run, name="alerts", daemon=True)
+            self._worker.start()
+        self._queue.put((message, level))
+
+    def _run(self):
+        while True:
+            message, level = self._queue.get()
+            try:
+                send_alert(message, level=level)
+            finally:
+                self._queue.task_done()
+
+    def flush(self):
+        """logging.shutdown() calls this at exit: a failed sync ends the process right
+        after it logged the error, and that is the alert that matters."""
+        if self._unsent:
+            self._send_later(f"{self._unsent} more errors, see logs/app.log", "ERROR")
+            self._unsent = 0
+        with self._queue.all_tasks_done:
+            self._queue.all_tasks_done.wait_for(
+                lambda: not self._queue.unfinished_tasks, timeout=ALERT_EXIT_WAIT)
+
 alert_handler = AlertHandler()
-alert_handler.setFormatter(logging.Formatter('%(name)s - %(message)s'))
-default_logger.addHandler(alert_handler)
+
+# Singleton-like default logger
+default_logger = setup_logger("sniper")

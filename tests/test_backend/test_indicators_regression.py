@@ -179,7 +179,8 @@ class TestSystemRepoHealthCheckRegression:
     """check_db_health must close the connection even when execute() raises."""
 
     def test_health_check_returns_error_tuple_on_exception(self, monkeypatch):
-        """When get_db_connection().execute() raises, return ('error', msg)."""
+        """When get_db_connection().execute() raises, return ('error', 'disconnected'), never the text
+        of the exception (api-security-hardening.md AC11)."""
         import backend.repositories.system_repo as sr_module
         from backend.repositories.system_repo import SystemRepository
 
@@ -196,7 +197,7 @@ class TestSystemRepoHealthCheckRegression:
         repo = SystemRepository()
         status, msg = repo.check_db_health()
         assert status == "error"
-        assert "DB locked" in msg
+        assert msg == "disconnected"
 
     def test_health_check_closes_connection_on_exception(self, monkeypatch):
         """Connection.close() must be called even when execute() raises (no leak)."""

@@ -21,7 +21,8 @@ const COLUMN_LABELS: Record<SortKey, string> = {
     ai_prob: 'AI 機率',
 }
 
-const ROW_HEIGHT = 92
+// Fits a full row: ticker, name, signal tag and sparkline (104 px), and the border.
+const ROW_HEIGHT = 105
 const OVERSCAN_COUNT = 4
 
 const CandidateTable: React.FC<CandidateTableProps> = ({
@@ -46,8 +47,10 @@ const CandidateTable: React.FC<CandidateTableProps> = ({
     const sortedStocks = useMemo(() => {
         const sortable = [...stocks]
         sortable.sort((a, b) => {
-            const aVal = a[sortConfig.key] ?? 0
-            const bVal = b[sortConfig.key] ?? 0
+            const aVal = a[sortConfig.key]
+            const bVal = b[sortConfig.key]
+            // Unknown is not 0: it goes last whichever way the list is sorted.
+            if (aVal == null || bVal == null) return Number(aVal == null) - Number(bVal == null)
             if (aVal < bVal) return sortConfig.dir === 'asc' ? -1 : 1
             if (aVal > bVal) return sortConfig.dir === 'asc' ? 1 : -1
             return 0

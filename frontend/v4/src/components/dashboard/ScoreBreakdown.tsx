@@ -1,13 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import Tooltip from '../Tooltip'
-import { SIGNAL_LABELS } from '../../lib/verdict'
-
-export interface ScoreSignals {
-    squeeze: boolean
-    golden_cross: boolean
-    volume_spike: boolean
-}
+import { formatNumber } from '../../lib/format'
+import { firedSignals } from '../../lib/verdict'
+import type { SignalFlags } from '../../lib/verdict'
 
 export interface ScoreModelHealth {
     status: 'unavailable' | 'degraded' | 'ok'
@@ -17,21 +13,19 @@ export interface ScoreModelHealth {
 
 interface ScoreBreakdownProps {
     scores: {
-        total: number
-        trend: number
-        momentum: number
-        volatility: number
-    }
+        total: number | null
+        trend: number | null
+        momentum: number | null
+        volatility: number | null
+    } | null
     aiProbability: number | null
     aiUnavailableReason?: 'insufficient_history' | null
-    signals?: ScoreSignals | null
+    /** null = no indicators stored for this stock, which is not the same as no signal. */
+    signals?: SignalFlags | null
     modelHealth?: ScoreModelHealth | null
 }
 
 // Plain-language explanations — the point of epic #3 (novices won't hover).
-// SSoT: src/lib/verdict.ts (shared with CandidateRow's signal chips).
-const SIGNAL_META = SIGNAL_LABELS
-
 const SUBSCORE_CAPTION: Record<'trend' | 'momentum' | 'volatility', string> = {
     trend: '均線多頭排列與斜率的強度',
     momentum: 'RSI／MACD 等動能指標的強度',
@@ -99,28 +93,24 @@ function aiUnavailableText(reason: string | null | undefined, modelStatus: strin
 
 const ScoreBreakdown: React.FC<ScoreBreakdownProps> = ({ scores, aiProbability, aiUnavailableReason, signals, modelHealth }) => {
     const displayProb = useCountUp(aiProbability ?? 0)
-    const safeScores = scores || { total: 0, trend: 0, momentum: 0, volatility: 0 }
     const aiUnhealthy = !!modelHealth && modelHealth.status !== 'ok'
 
-    const firedSignals = signals
-        ? (Object.keys(SIGNAL_META) as (keyof ScoreSignals)[]).filter((k) => signals[k])
-        : []
+    const fired = firedSignals(signals)
 
     const renderProgressBar = (
         key: 'trend' | 'momentum' | 'volatility',
         label: string,
-        value: number,
+        value: number | null | undefined,
         max: number,
         colorClass: string,
     ) => {
-        const safeValue = value ?? 0
-        const percentage = Math.min(100, Math.max(0, (safeValue / max) * 100))
+        const percentage = Math.min(100, Math.max(0, ((value ?? 0) / max) * 100))
         return (
             <div className="mb-1">
                 <div className="mb-1 flex justify-between text-[11px] uppercase tracking-wider font-bold">
                     <span className="text-dark-muted">{label}</span>
                     <span className="text-white">
-                        {safeValue.toFixed(1)} <span className="font-normal text-dark-muted">/ {max}</span>
+                        {formatNumber(value)} <span className="font-normal text-dark-muted">/ {max}</span>
                     </span>
                 </div>
                 <div className="h-1.5 w-full overflow-hidden rounded-full bg-dark-bg/50 border border-white/5">
@@ -136,7 +126,7 @@ const ScoreBreakdown: React.FC<ScoreBreakdownProps> = ({ scores, aiProbability, 
             <div className="grid grid-cols-2 gap-4 rounded-lg border border-dark-border bg-dark-bg/50 p-4 shadow-inner">
                 <div>
                     <div className="mb-1 text-[10px] uppercase tracking-wider font-bold text-dark-muted">技術總分</div>
-                    <div className="text-3xl font-bold font-mono text-sniper-green">{(safeScores.total ?? 0).toFixed(1)}</div>
+                    <div className="text-3xl font-bold font-mono text-sniper-green">{formatNumber(scores?.total)}</div>
                 </div>
                 <div>
                     <div className="mb-1 text-[10px] uppercase tracking-wider font-bold text-dark-muted">AI 預測機率</div>
@@ -158,14 +148,19 @@ const ScoreBreakdown: React.FC<ScoreBreakdownProps> = ({ scores, aiProbability, 
             </div>
 
             {/* Explainable signals — which technical factors fired, in plain language. */}
-            {firedSignals.length > 0 && (
+            {signals === null && (
+                <p className="rounded-lg border border-dark-border bg-dark-bg/40 p-3 text-xs text-dark-muted">
+                    技術訊號：指標資料不足，無法判斷。
+                </p>
+            )}
+            {fired.length > 0 && (
                 <div className="rounded-lg border border-dark-border bg-dark-bg/40 p-3">
                     <div className="mb-2 text-[10px] uppercase tracking-wider font-bold text-dark-muted">觸發的技術訊號</div>
                     <div className="flex flex-wrap gap-2">
-                        {firedSignals.map((k) => (
-                            <Tooltip key={k} content={SIGNAL_META[k].plain}>
+                        {fired.map(({ key, label, plain }) => (
+                            <Tooltip key={key} content={plain}>
                                 <span className="cursor-help rounded-full border border-sniper-green/30 bg-sniper-green/10 px-2.5 py-1 text-xs font-medium text-sniper-green">
-                                    {SIGNAL_META[k].label}
+                                    {label}
                                 </span>
                             </Tooltip>
                         ))}
@@ -177,9 +172,9 @@ const ScoreBreakdown: React.FC<ScoreBreakdownProps> = ({ scores, aiProbability, 
             )}
 
             <div className="rounded-lg bg-dark-border/10 p-4 space-y-4">
-                {renderProgressBar('trend', '趨勢', safeScores.trend, 40, 'bg-blue-500 shadow-[0_0_10px_rgba(59,130,246,0.5)]')}
-                {renderProgressBar('momentum', '動能', safeScores.momentum, 30, 'bg-purple-500 shadow-[0_0_10px_rgba(168,85,247,0.5)]')}
-                {renderProgressBar('volatility', '波動', safeScores.volatility, 30, 'bg-yellow-500 shadow-[0_0_10px_rgba(234,179,8,0.5)]')}
+                {renderProgressBar('trend', '趨勢', scores?.trend, 40, 'bg-blue-500 shadow-[0_0_10px_rgba(59,130,246,0.5)]')}
+                {renderProgressBar('momentum', '動能', scores?.momentum, 30, 'bg-purple-500 shadow-[0_0_10px_rgba(168,85,247,0.5)]')}
+                {renderProgressBar('volatility', '波動', scores?.volatility, 30, 'bg-yellow-500 shadow-[0_0_10px_rgba(234,179,8,0.5)]')}
             </div>
         </div>
     )

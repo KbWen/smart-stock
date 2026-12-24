@@ -8,7 +8,7 @@ import { test, expect } from '@playwright/test'
 
 test('dashboard loads successfully', async ({ page }) => {
     await page.goto('/')
-    await expect(page).toHaveTitle(/Smart Stock Selector/i)
+    await expect(page).toHaveTitle(/Smart Stock/)
 })
 
 test('renders three MarketStatusHeader cards', async ({ page }) => {
@@ -18,9 +18,9 @@ test('renders three MarketStatusHeader cards', async ({ page }) => {
     await expect(page.getByText('多頭廣度')).toBeVisible({ timeout: 10_000 })
 })
 
-test('Top Candidates panel renders without crash', async ({ page }) => {
+test('candidate panel renders without crash', async ({ page }) => {
     await page.goto('/')
-    await expect(page.getByText('Top Candidates')).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByText('精選候選').last()).toBeVisible({ timeout: 10_000 })
     // No uncaught JS error should appear
     const errors: string[] = []
     page.on('pageerror', (err) => errors.push(err.message))
@@ -74,13 +74,46 @@ test('bulk meta fetch is single-call and under 300ms', async ({ page }) => {
 
     await page.goto('/')
 
-    // 'Squeeze' tag confirms bulk meta was fetched, merged, and rendered.
+    // The squeeze tag confirms bulk meta was fetched, merged, and rendered.
     // renderTime = candidates API fire → enriched list visible (API + React merge/render).
     // Note: metaCallCount may be >1 in dev mode due to React StrictMode double-invocation;
     // single-batch enforcement is verified by StockList unit tests (AC#1).
-    await expect(page.getByText('Squeeze')).toBeVisible({ timeout: 5000 })
+    await expect(page.getByText('低波壓縮').first()).toBeVisible({ timeout: 5000 })
     const renderTime = Date.now() - t0
 
     expect(metaCallCount).toBeGreaterThanOrEqual(1)
     expect(renderTime).toBeLessThan(300)
+})
+
+test('an idle dashboard asks for the sync status once', async ({ page }) => {
+    let calls = 0
+    await page.route('**/api/sync/status', async (route) => {
+        calls += 1
+        await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ is_syncing: false, total: 0, current: 0, failed_count: 0, current_ticker: '', last_result: null }),
+        })
+    })
+    await page.goto('/')
+    await page.waitForTimeout(5_000)
+    // Two in dev mode: React StrictMode mounts every component twice.
+    expect(calls).toBeGreaterThanOrEqual(1)
+    expect(calls).toBeLessThanOrEqual(2)
+})
+
+test('a candidate row has room for name, signal tag and sparkline', async ({ page }) => {
+    const sparkline = [100, 104, 99, 108].map((close, i) => ({ date: `2026-01-0${i + 5}`, close }))
+    await page.route('**/api/v4/sniper/candidates?limit=50', (route) => route.fulfill({
+        json: [{ ticker: '2330', name: '台積電', price: 1000, change_percent: 1.2, rise_score: 81, ai_prob: null }],
+    }))
+    await page.route('**/api/v4/meta?*', (route) => route.fulfill({
+        json: { data: { '2330': { signals: { squeeze: true, golden_cross: true, volume_spike: true }, sparkline } } },
+    }))
+    await page.goto('/')
+    const cell = page.getByText('台積電').first().locator('..')
+    await expect(cell.getByText('低波壓縮')).toBeVisible()
+    await expect(cell.locator('svg')).toBeVisible()
+    const [cellBox, rowBox] = [await cell.boundingBox(), await cell.locator('..').boundingBox()]
+    expect(cellBox!.height).toBeLessThanOrEqual(rowBox!.height)
 })

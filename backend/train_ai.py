@@ -7,20 +7,14 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 # Add parent directory to path to find 'core'
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import logging
 from core import config
 
 from core.data import get_db_connection, load_from_db, init_db
 from core.indicators_v2 import compute_v4_indicators
 from core.ai import train_and_save
+from core.logger import setup_logger
 
-# Setup Logging
-logging.basicConfig(
-    level=getattr(logging, config.LOG_LEVEL, logging.INFO),
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[logging.StreamHandler()]
-)
-logger = logging.getLogger(__name__)
+logger = setup_logger("backend.train_ai")
 
 def process_single_stock(ticker: str) -> pd.DataFrame:
     """Helper function to load data and compute indicators for a single stock."""

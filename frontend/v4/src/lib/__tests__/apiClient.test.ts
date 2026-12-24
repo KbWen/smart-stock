@@ -9,6 +9,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+    describeRequestError,
     fetchJsonWithCache,
     getCachedData,
     invalidateApiCache,
@@ -63,6 +64,24 @@ describe('fetchJsonWithCache', () => {
         await expect(
             fetchJsonWithCache('/test/error', 0, 0),
         ).rejects.toThrow('Request failed')
+    })
+
+    it('carries the HTTP status, so that the user can be told what went wrong', async () => {
+        mockFetch(null, 429)
+        const err = await fetchJsonWithCache('/test/limited', 0, 0).catch((e: unknown) => e)
+        expect(err).toMatchObject({ status: 429 })
+        expect(describeRequestError(err)).toBe('請求太頻繁，請約一分鐘後再試。')
+    })
+})
+
+describe('describeRequestError', () => {
+    it.each([
+        [503, /資料庫暫時無法使用/],
+        [500, /伺服器發生錯誤（500）/],
+        [403, /沒有接受這個請求（403）/],
+        [undefined, /沒有收到後端的回應/],
+    ])('explains status %s', (status, text) => {
+        expect(describeRequestError(Object.assign(new Error('x'), { status }))).toMatch(text)
     })
 })
 

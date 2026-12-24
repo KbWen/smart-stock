@@ -3,12 +3,27 @@ import time
 from typing import Any, Optional
 
 from backend.repositories.indicator_repo import IndicatorRepository
-from backend.repositories.score_repo import ScoreRepository
+from backend.repositories.score_repo import ScoreRepository, requested_version
 from backend.repositories.stock_repo import StockRepository
 from backend.repositories.system_repo import SystemRepository
 from core.ai import predict_prob
 from core.logger import setup_logger
-from core.utils import safe_float, to_ai_percent
+from core.utils import finite_or_none, safe_float, to_ai_percent
+
+
+def _signals(squeeze: Any, golden_cross: Any, rel_vol: Any) -> dict[str, bool]:
+    return {
+        "squeeze": bool(safe_float(squeeze)),
+        "golden_cross": bool(safe_float(golden_cross)),
+        "volume_spike": safe_float(rel_vol) > 1.5,
+    }
+
+
+def _has_v2_scores(row: dict[str, Any]) -> bool:
+    """Whether the stored scores come from the current formula. "unknown" is what a sync without a
+    trained model writes: the same scores, only without an AI probability."""
+    version = row.get("model_version") or ""
+    return version.startswith("v4") or version == "unknown"
 
 
 class V4CandidatesService:
@@ -45,13 +60,18 @@ class V4CandidatesService:
             return item["value"]
 
     def _write_cache(self, key: str, value: Any) -> None:
+        now = time.time()
         with self._cache_lock:
+            # Entries that are never asked for again would otherwise stay for good.
+            for old_key in [k for k, item in self._cache.items() if item["expires_at"] <= now]:
+                del self._cache[old_key]
             self._cache[key] = {
                 "value": value,
-                "expires_at": time.time() + self.cache_ttl_seconds,
+                "expires_at": now + self.cache_ttl_seconds,
             }
 
     def get_candidates(self, limit: int = 50, sort: str = "score", version: Optional[str] = None) -> list[dict[str, Any]]:
+        version = requested_version(version)
         cache_version = self.system_repo.get_sync_epoch()
         cache_key = f"v4_candidates:limit={limit}:sort={sort}:version={version or 'latest'}:sync={cache_version}"
         cached = self._read_cache(cache_key)
@@ -67,25 +87,27 @@ class V4CandidatesService:
         for c in raw_candidates:
             ticker = c["ticker"]
 
-            if c.get("model_version", "").startswith("v4"):
-                cached_ind = indicators_map.get(ticker) or {}
+            if _has_v2_scores(c):
+                indicators = indicators_map.get(ticker)
+                stored = indicators or {}
+                macd, macd_signal = finite_or_none(stored.get("macd")), finite_or_none(stored.get("macd_signal"))
                 results.append(
                     {
                         "ticker": ticker,
                         "name": self.stock_repo.get_stock_name(ticker),
-                        "price": round(safe_float(c.get("last_price", 0)), 2),
-                        "change_percent": round(safe_float(c.get("change_percent", 0)), 2),
-                        "rise_score": round(safe_float(c["total_score"]), 1),
+                        "price": finite_or_none(c.get("last_price"), 2),
+                        "change_percent": finite_or_none(c.get("change_percent"), 2),
+                        "rise_score": finite_or_none(c["total_score"], 1),
                         "ai_prob": to_ai_percent(c.get("ai_probability")),
-                        "trend": round(safe_float(c["trend_score"]), 1),
-                        "momentum": round(safe_float(c["momentum_score"]), 1),
-                        "volatility": round(safe_float(c["volatility_score"]), 1),
-                        "rsi_14": round(safe_float(cached_ind.get("rsi", 50)), 1),
-                        "macd_diff": round(
-                            safe_float((cached_ind.get("macd") or 0) - (cached_ind.get("macd_signal") or 0)),
-                            2,
-                        ),
-                        "volume_ratio": round(safe_float(cached_ind.get("rel_vol", 1.0)), 2),
+                        "trend": finite_or_none(c["trend_score"], 1),
+                        "momentum": finite_or_none(c["momentum_score"], 1),
+                        "volatility": finite_or_none(c["volatility_score"], 1),
+                        "rsi_14": finite_or_none(stored.get("rsi"), 1),
+                        "macd_diff": None if macd is None or macd_signal is None else round(macd - macd_signal, 2),
+                        "volume_ratio": finite_or_none(stored.get("rel_vol"), 2),
+                        "signals": _signals(
+                            stored.get("is_squeeze"), stored.get("kd_cross_flag"), stored.get("rel_vol")
+                        ) if indicators else None,
                         "updated_at": c.get("updated_at"),
                     }
                 )
@@ -93,35 +115,38 @@ class V4CandidatesService:
                     break
                 continue
 
+            df = self.stock_repo.load_price_history(ticker)
+            if df.empty or len(df) < 60:
+                continue
             try:
                 from core.indicators_v2 import compute_v4_indicators
                 from core.rise_score_v2 import calculate_rise_score_v2
 
-                df = self.stock_repo.load_price_history(ticker)
-                if df.empty or len(df) < 60:
-                    continue
                 df = compute_v4_indicators(df)
                 df = calculate_rise_score_v2(df)
                 latest = df.iloc[-1]
-                ai_result = predict_prob(df)
+                ai_result = predict_prob(df, version=version)
                 ai_prob = ai_result.get("prob") if isinstance(ai_result, dict) else ai_result
 
                 results.append(
                     {
                         "ticker": ticker,
                         "name": self.stock_repo.get_stock_name(ticker),
-                        "price": safe_float(latest["close"]),
-                        "change_percent": safe_float(
-                            (latest["close"] - df.iloc[-2]["close"]) / df.iloc[-2]["close"] * 100 if len(df) > 1 else 0
+                        "price": finite_or_none(latest["close"], 2),
+                        "change_percent": finite_or_none(
+                            (latest["close"] - df.iloc[-2]["close"]) / df.iloc[-2]["close"] * 100, 2
                         ),
-                        "rise_score": round(safe_float(latest["total_score_v2"]), 1),
+                        "rise_score": finite_or_none(latest["total_score_v2"], 1),
                         "ai_prob": to_ai_percent(ai_prob),
-                        "trend": round(safe_float(latest["trend_score_v2"]), 1),
-                        "momentum": round(safe_float(latest["momentum_score_v2"]), 1),
-                        "volatility": round(safe_float(latest["volatility_score_v2"]), 1),
-                        "rsi_14": round(safe_float(latest.get("rsi", 50)), 1),
-                        "macd_diff": round(safe_float(latest.get("macd_hist", 0)), 2),
-                        "volume_ratio": round(safe_float(latest.get("rel_vol", 1.0)), 2),
+                        "trend": finite_or_none(latest["trend_score_v2"], 1),
+                        "momentum": finite_or_none(latest["momentum_score_v2"], 1),
+                        "volatility": finite_or_none(latest["volatility_score_v2"], 1),
+                        "rsi_14": finite_or_none(latest.get("rsi"), 1),
+                        "macd_diff": finite_or_none(latest.get("macd_hist"), 2),
+                        "volume_ratio": finite_or_none(latest.get("rel_vol"), 2),
+                        "signals": _signals(
+                            latest.get("is_squeeze"), latest.get("kd_cross_flag"), latest.get("rel_vol")
+                        ),
                         "updated_at": c.get("updated_at"),
                     }
                 )

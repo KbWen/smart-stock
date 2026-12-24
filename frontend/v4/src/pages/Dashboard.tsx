@@ -2,9 +2,11 @@ import React, { Suspense, lazy, useCallback, useState } from 'react'
 import { AlertTriangle, RefreshCw } from 'lucide-react'
 import MarketStatusHeader from '../components/dashboard/MarketStatusHeader'
 import GettingStarted from '../components/dashboard/GettingStarted'
+import SyncNotice from '../components/dashboard/SyncNotice'
 import ModelHealthBanner from '../components/ModelHealthBanner'
 import { useDashboardData } from '../hooks/useDashboardData'
 import ErrorBoundary from '../components/ErrorBoundary'
+import { formatDate, formatDateTime } from '../lib/format'
 
 const StockList = lazy(() => import('../components/StockList'))
 const SniperCard = lazy(() => import('../components/SniperCard'))
@@ -19,9 +21,9 @@ const Dashboard: React.FC = () => {
         isLoading,
         marketError,
         riskColorClass,
-        lastUpdated,
-        dbUpdatedAt,
-        isDbStale,
+        priceDate,
+        isPriceOld,
+        calculatedAt,
         syncStatus,
         triggerSync,
     } = useDashboardData()
@@ -40,10 +42,12 @@ const Dashboard: React.FC = () => {
         <div className="space-y-6">
             <GettingStarted modelHealth={modelHealth} />
             <ModelHealthBanner health={modelHealth} />
-            {marketError && !market && (
+            {marketError && (
                 <div className="flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-900/20 px-4 py-2 text-sm text-red-300">
-                    <AlertTriangle size={16} />
-                    市場狀態載入失敗，請確認後端運作後重試。
+                    <AlertTriangle size={16} className="shrink-0" />
+                    {market
+                        ? '市場狀態重新載入失敗，畫面上是先前的資料。'
+                        : '市場狀態載入失敗，請確認後端運作後重試。'}
                 </div>
             )}
             <MarketStatusHeader
@@ -63,18 +67,20 @@ const Dashboard: React.FC = () => {
                                 </span>
                             )}
                         </div>
-                        <span className="text-xs text-dark-muted">更新: {isLoading ? '...' : lastUpdated}</span>
                     </div>
-                    <div className="flex items-center justify-between border-b border-dark-border/60 px-4 py-2 text-xs text-dark-muted">
-                        <span>資料庫更新時間: {dbUpdatedAt}</span>
+                    <div className="flex items-center justify-between gap-3 border-b border-dark-border/60 px-4 py-2 text-xs text-dark-muted">
+                        <div className="flex flex-wrap gap-x-4 gap-y-1">
+                            <span>股價日期 {formatDate(priceDate)}</span>
+                            <span>分數計算於 {formatDateTime(calculatedAt)}</span>
+                        </div>
                         <button
                             type="button"
                             onClick={handleSyncClick}
                             disabled={syncStatus.isSyncing}
-                            className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 transition-all duration-200 ${
+                            className={`inline-flex shrink-0 items-center gap-1.5 rounded border px-2 py-1 transition-all duration-200 ${
                                 syncStatus.isSyncing
                                     ? 'border-sniper-green/30 bg-sniper-green/10 text-sniper-green cursor-not-allowed'
-                                    : isDbStale
+                                    : isPriceOld
                                     ? 'border-yellow-500/30 bg-yellow-500/10 text-yellow-400 hover:bg-yellow-500/20'
                                     : 'border-white/10 bg-white/5 text-dark-muted hover:bg-white/10 hover:text-white'
                             }`}
@@ -105,12 +111,18 @@ const Dashboard: React.FC = () => {
                                     已跳過/失敗標的: {syncStatus.failedCount} 檔
                                 </div>
                             )}
+                            {syncStatus.progressUnreadable && (
+                                <div className="text-[10px] text-yellow-400">
+                                    暫時讀不到同步進度，持續重試中。
+                                </div>
+                            )}
                         </div>
                     )}
-                    {isDbStale && !syncStatus.isSyncing && (
+                    <SyncNotice status={syncStatus} />
+                    {isPriceOld && !syncStatus.isSyncing && (
                         <div className="flex items-center gap-2 bg-yellow-500/10 px-4 py-2 text-xs text-yellow-400">
-                            <AlertTriangle size={14} />
-                            偵測到資料非當日，顯示內容可能有延遲。
+                            <AlertTriangle size={14} className="shrink-0" />
+                            股價停在 {formatDate(priceDate)}，之後已有交易日收盤，下面的分數不是最新行情（國定假日休市時可忽略）。
                         </div>
                     )}
                     <ErrorBoundary>

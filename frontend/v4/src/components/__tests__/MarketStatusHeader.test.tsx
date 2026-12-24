@@ -94,4 +94,31 @@ describe('MarketStatusHeader', () => {
         const skeletons = container.querySelectorAll('.animate-pulse')
         expect(skeletons.length).toBe(3)
     })
+
+    // docs/specs/data-freshness-and-failures.md rule 11
+    it('shows a dash without a unit when no stock has an AI probability', () => {
+        render(
+            <MarketStatusHeader
+                market={createMarketStatus({ ai_sentiment: null })}
+                isLoading={false}
+                riskColorClass="text-white"
+            />,
+        )
+        const card = screen.getByText('AI 情緒指數').closest('.premium-card')!
+        expect(card).toHaveTextContent('—')
+        expect(card).not.toHaveTextContent('%')
+        expect(card).not.toHaveTextContent('0.0')
+    })
+
+    it('does not call zero scanned stocks a market of 0%', () => {
+        render(
+            <MarketStatusHeader
+                market={createMarketStatus({ bull_ratio: 0, market_temp: 0, ai_sentiment: 0, total_stocks: 0, breadth_level: 'UNKNOWN' })}
+                isLoading={false}
+                riskColorClass="text-white"
+            />,
+        )
+        expect(screen.queryByText(/0\.0/)).not.toBeInTheDocument()
+        expect(screen.getByText('市場溫度: —')).toBeInTheDocument()
+    })
 })

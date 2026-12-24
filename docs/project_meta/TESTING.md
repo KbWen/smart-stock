@@ -49,11 +49,16 @@ def test_fetch_stock_data(mocker):
 
 ### 3. Database Tests
 
+`tests/conftest.py` keeps unit tests away from your own data and from the network:
+
+* `DB_PATH`, `MODEL_PATH` and the stock list cache point to a temporary directory.
+* A unit test that tries to reach another machine fails with "this unit test tried to reach the network", even when the code under test swallows the error. Mock the source, or mark the test `integration`.
+
 For tests involving the database, use a temporary SQLite file or an in-memory database to prevent corrupting the production `storage.db`.
 
 ## Continuous Integration (CI)
 
- We use **GitHub Actions** to automate testing. The [Pytest CI](.github/workflows/pytest.yml) workflow triggers on every Push and Pull Request to the `master` branch.
+ We use **GitHub Actions** to automate testing. The [Pytest CI](../../.github/workflows/pytest.yml) workflow triggers on every Push and Pull Request to the `master` branch.
 
 * **Status**: Active.
 * **Command**: `python -m pytest tests/ -m "not integration"` (the live-market integration test is excluded from CI)

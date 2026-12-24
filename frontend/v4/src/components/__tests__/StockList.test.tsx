@@ -30,7 +30,6 @@ const RAW_CANDIDATES = [
         change_percent: 1.2,
         rise_score: 85,
         ai_prob: 75,
-        signals: [],
         v4_signals: { squeeze: false, golden_cross: false, volume_spike: false, rsi: 0, macd_diff: 0, rel_vol: 0 },
         trend: 0,
         momentum: 0,
@@ -43,7 +42,6 @@ const RAW_CANDIDATES = [
         change_percent: 0.4,
         rise_score: 76,
         ai_prob: 68,
-        signals: [],
         v4_signals: { squeeze: false, golden_cross: false, volume_spike: false, rsi: 0, macd_diff: 0, rel_vol: 0 },
         trend: 0,
         momentum: 0,
@@ -137,7 +135,7 @@ describe('StockList — rendering', () => {
             return { data: { data: {} }, loading: false, error: null, isPlaceholder: false, refetch: vi.fn() }
         })
         render(<StockList onSelect={() => {}} selectedTicker={null} />)
-        expect(screen.getByText(/正在掃描 AI 模型/)).toBeInTheDocument()
+        expect(screen.getByText(/正在載入候選清單/)).toBeInTheDocument()
     })
 
     it('shows empty state when no candidates', () => {
@@ -159,16 +157,36 @@ describe('StockList — rendering', () => {
     })
 })
 
+describe('StockList — reload failure', () => {
+    beforeEach(() => mockUseCachedApi.mockReset())
+
+    it('keeps the earlier list when a reload fails, and says so', () => {
+        mockUseCachedApi.mockImplementation((endpoint: unknown) => {
+            const ep = typeof endpoint === 'string' ? endpoint : ''
+            if (ep.includes('/api/v4/sniper/candidates')) {
+                return { data: RAW_CANDIDATES, loading: false, error: new Error('network'), isPlaceholder: false, refetch: vi.fn() }
+            }
+            return { data: ep.includes('/meta') ? { data: {} } : [], loading: false, error: null, isPlaceholder: false, refetch: vi.fn() }
+        })
+        render(<StockList onSelect={() => {}} selectedTicker={null} />)
+        expect(screen.getByText('2330.TW')).toBeInTheDocument()
+        expect(screen.getByRole('alert')).toHaveTextContent('畫面上是先前的資料')
+    })
+})
+
 describe('StockList — bulk meta signal enrichment (AC#2)', () => {
     beforeEach(() => mockUseCachedApi.mockReset())
 
-    it('enriches 2330.TW with Squeeze signal from bulk meta', async () => {
+    it('enriches 2330.TW with the squeeze signal from bulk meta, under one label', async () => {
         setupMock()
         render(<StockList onSelect={() => {}} selectedTicker={null} />)
         await waitFor(() => {
-            // TSMC should show Squeeze tag (from meta signals.squeeze = true)
-            expect(screen.getByText('Squeeze')).toBeInTheDocument()
+            // TSMC should show the squeeze tag (from meta signals.squeeze = true)
+            expect(screen.getByText('低波壓縮')).toBeInTheDocument()
         })
+        // Hon Hai has one signal: no English duplicate hidden behind a "+1".
+        expect(screen.getByText('KD 偏多')).toBeInTheDocument()
+        expect(screen.queryByText('+1')).not.toBeInTheDocument()
     })
 
     it('makes exactly one meta API call per candidate batch (AC#1)', () => {

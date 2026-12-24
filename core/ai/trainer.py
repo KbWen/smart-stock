@@ -15,7 +15,7 @@ import json
 import glob
 from datetime import datetime
 from core import config as _cfg
-from core.ai.common import FEATURE_COLS, MODEL_PATH, PRED_DAYS, TARGET_GAIN, STOP_LOSS, BUY_TARGET, MIN_TRAIN_ROWS, MIN_PREDICT_ROWS, MAX_SAVED_MODELS, select_for_deletion, timestamps_to_delete, CURRENT_SETTLEMENT
+from core.ai.common import FEATURE_COLS, MODEL_PATH, PRED_DAYS, TARGET_GAIN, STOP_LOSS, BUY_TARGET, MIN_TRAIN_ROWS, MIN_PREDICT_ROWS, MAX_SAVED_MODELS, select_for_deletion, timestamps_to_delete, BENCHMARK_POOL, CURRENT_SETTLEMENT
 from core.ai import common as _c  # read LABEL_MODE / ATR_* dynamically (togglable)
 from core.logger import setup_logger
 
@@ -635,6 +635,7 @@ def train_and_save(all_dfs):
             'status': status,
             'error': bt_result.get('error') if status == 'failed' else None,
             'settlement': CURRENT_SETTLEMENT,
+            'pool': BENCHMARK_POOL,
             'days_ago': benchmark_days_ago,
             'holding_days': BENCHMARK_HOLDING_DAYS,
             # The scored window lies inside the training data -- see the comment above. This
@@ -651,6 +652,7 @@ def train_and_save(all_dfs):
             'status': 'failed',
             'error': str(e)[:200],
             'settlement': CURRENT_SETTLEMENT,
+            'pool': BENCHMARK_POOL,
             'days_ago': benchmark_days_ago,
             'holding_days': BENCHMARK_HOLDING_DAYS,
             'in_sample': True,
@@ -743,7 +745,7 @@ def train_and_save(all_dfs):
     if protected:
         print(
             f"[Rotation] Kept {len(protected)} model(s) that could not be compared "
-            "(different or missing settlement marker, or no usable profit factor). The store "
+            "(measured in another way, or no usable profit factor). The store "
             f"may exceed MAX_SAVED_MODELS={MAX_SAVED_MODELS} as a result -- that is deliberate. "
             "Remove one explicitly with: python backend/manage_models.py delete <version>"
         )

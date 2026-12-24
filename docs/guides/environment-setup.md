@@ -26,15 +26,20 @@ The app reads all configuration from environment variables at startup. Every var
 |----------|---------|-------------|
 | `MODEL_PATH` | `<repo>/model_sniper.pkl` | Active model file path |
 | `PRED_DAYS` | `20` | Look-ahead window for labels (trading days) |
-| `TARGET_GAIN` | `0.15` | Profit target (+15%) |
-| `STOP_LOSS` | `0.05` | Stop-loss threshold (-5%) |
-| `BUY_TARGET` | `0.10` | Buy-signal threshold (+10%) |
+| `LABEL_MODE` | `atr` | Training labels: `atr` (barriers scaled by volatility) or `fixed` |
+| `ATR_TARGET_MULT` / `ATR_BUY_MULT` / `ATR_STOP_MULT` | `3.0` / `1.8` / `1.5` | Barriers of the `atr` mode, in multiples of ATR(14) |
+| `TARGET_GAIN` | `0.15` | `fixed` mode: Strong Buy target (+15%) |
+| `STOP_LOSS` | `0.05` | `fixed` mode: stop loss (-5%) |
+| `BUY_TARGET` | `0.10` | `fixed` mode: Buy target (+10%) |
+| `MODEL_SIGNING_KEY` | unset | Signs and verifies model files, see [Model Signing](model-signing.md) |
 
 ### Backtest / Strategy
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `BACKTEST_AI_THRESHOLD` | `0.35` | Min AI probability to count as a buy signal |
+| `BACKTEST_CANDIDATE_POOL` | `300` | How many stocks a backtest draws as candidates |
+| `BACKTEST_MIN_AVG_VOLUME` | `0` | Leaves out candidates with a lower average daily volume (`0` = off) |
 | `MIN_TRAIN_ROWS` | `260` | Min OHLCV rows required for training |
 | `MIN_PREDICT_ROWS` | `120` | Min OHLCV rows required for prediction |
 
@@ -44,9 +49,10 @@ The app reads all configuration from environment variables at startup. Every var
 |----------|---------|-------------|
 | `CONCURRENCY_WORKERS` | `5` | Concurrent workers for scoring pipeline |
 | `TRAINING_WORKERS` | `CPU_COUNT - 1` | Workers for model training |
-| `USE_GPU` | `auto` | GPU acceleration: `true` / `false` / `auto` |
-| `CACHE_DURATION` | `3600` | API cache TTL (seconds) |
+| `CACHE_DURATION` | `3600` | How long the list of all stocks stays in memory (seconds) |
 | `LOG_LEVEL` | `INFO` | Log verbosity: `DEBUG` / `INFO` / `WARNING` / `ERROR` |
+| `ALERT_WEBHOOK_URL` | unset | Posts every logged error to a Slack-compatible webhook, see [Error Alerts](../CONFIGURATION.md#error-alerts) |
+| `TRUSTED_PROXY_COUNT` | `0` | Your reverse proxies in front of the app, see [Configuration](../CONFIGURATION.md#deployment-behind-a-reverse-proxy) |
 
 ### CORS
 

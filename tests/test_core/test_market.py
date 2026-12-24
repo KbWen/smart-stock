@@ -17,14 +17,15 @@ def mock_market_history(monkeypatch):
         yield tmpdirname
 
 def test_get_market_status_empty(mock_db, monkeypatch):
-    """Empty database should return all zeros and unknown breadth."""
+    """Empty database should return unknown breadth and no AI average or price date."""
     import core.market
     monkeypatch.setattr(core.market, "get_db_connection", lambda: mock_db)
     
     status = core.market.get_market_status()
     assert status['bull_ratio'] == 0
     assert status['market_temp'] == 0
-    assert status['ai_sentiment'] == 0
+    assert status['ai_sentiment'] is None
+    assert status['price_date'] is None
     assert status['breadth_level'] == "UNKNOWN"
     assert 'risk_level' not in status  # renamed: it never measured risk
     assert status['total_stocks'] == 0
@@ -146,3 +147,73 @@ def test_breadth_level_boundaries(mock_db, monkeypatch, n_bullish, n_total, expe
     assert status["breadth_level"] == expected
     # No compatibility alias: the misleading name is gone from the surface entirely.
     assert "risk_level" not in status
+
+
+SCORE = "INSERT INTO stock_scores VALUES (?, 50, 30, 10, 10, 50, 0, ?, ?, ?)"
+
+
+def test_ai_sentiment_is_unknown_without_ai_probabilities(mock_db, monkeypatch):
+    """docs/specs/data-freshness-and-failures.md, rule 11: no number is not 0%."""
+    import core.market
+
+    monkeypatch.setattr(core.market, "get_db_connection", lambda: mock_db)
+    rows = [("2330", None, "unknown", "2026-12-01 18:00:00"), ("2317", None, "unknown", "2026-12-01 18:00:00")]
+    mock_db.executemany(SCORE, rows)
+    status = core.market.get_market_status()
+    assert status["ai_sentiment"] is None
+    assert status["total_stocks"] == 2
+
+
+def test_ai_sentiment_averages_the_probabilities_there_are(tmp_path, monkeypatch):
+    import core.market
+
+    monkeypatch.setattr(core.config, "DB_PATH", str(tmp_path / "m.db"))
+    conn = core.market.get_db_connection()
+    conn.executemany(SCORE, [
+        ("2330", 0.5, "v4.1", "2026-12-01 18:00:00"),
+        ("2317", None, "v4.1", "2026-12-01 18:00:00"),
+        ("2454", 0.0, "v4.1", "2026-12-01 18:00:00"),
+    ])
+    conn.commit()
+    conn.close()
+    assert core.market.get_market_status()["ai_sentiment"] == 25.0
+
+
+def test_market_status_uses_the_scores_the_lists_show(tmp_path, monkeypatch):
+    """Rule 8: after a retrain with as many stocks, the new scores and not the old ones."""
+    import core.market
+
+    monkeypatch.setattr(core.config, "DB_PATH", str(tmp_path / "m.db"))
+    conn = core.market.get_db_connection()
+    conn.executemany(SCORE, [
+        ("2330", 0.1, "v4.1", "2026-12-01 18:00:00"), ("2330", 0.7, "v4.2", "2026-12-02 18:00:00"),
+    ])
+    conn.commit()
+    conn.close()
+    assert core.market.get_market_status()["ai_sentiment"] == 70.0
+
+
+def test_price_date_is_the_date_of_the_last_stored_bar(tmp_path, monkeypatch):
+    import core.market
+
+    monkeypatch.setattr(core.config, "DB_PATH", str(tmp_path / "m.db"))
+    conn = core.market.get_db_connection()
+    conn.executemany("INSERT INTO stock_history VALUES (?, ?, 1, 1, 1, ?, 1)", [
+        ("1101", "2026-12-18", 1.0), ("2330", "2026-12-17", 1.0), ("2330", "2026-12-21", 1.0),
+        ("9999", "2026-01-05", 1.0), ("9999", "2026-12-22", None),
+    ])
+    conn.commit()
+    assert core.market.get_market_status()["price_date"] == "2026-12-21"
+    conn.executemany(SCORE, [("2330", 0.7, "v4.2", "2026-12-02 18:00:00")])
+    conn.commit()
+    conn.close()
+    assert core.market.get_market_status()["price_date"] == "2026-12-21"
+
+
+def test_market_history_keeps_an_unknown_sentiment_unknown(mock_market_history):
+    from core.market import save_market_history, get_market_history
+
+    save_market_history({"bull_ratio": 50.0, "market_temp": 10.0, "ai_sentiment": None})
+    assert get_market_history()[-1]["ai_sentiment"] is None
+    save_market_history({"bull_ratio": 50.0, "market_temp": 10.0, "ai_sentiment": 0.0})
+    assert get_market_history()[-1]["ai_sentiment"] == 0.0

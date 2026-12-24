@@ -5,23 +5,17 @@ import pandas as pd
 # Add parent directory to path to find 'core'
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import logging
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor
 import threading
 
 from core import config
-from core.data import get_db_connection, save_score_to_db, load_from_db
+from core.data import get_db_connection, save_indicators_to_db, save_score_to_db, load_from_db
 from core.analysis import generate_analysis_report
 from core.ai import predict_prob, get_model_version
+from core.logger import setup_logger
 
-# Setup Logging
-logging.basicConfig(
-    level=getattr(logging, config.LOG_LEVEL, logging.INFO),
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[logging.StreamHandler()]
-)
-logger = logging.getLogger(__name__)
+logger = setup_logger("backend.recalculate")
 
 # Calendar days, and `load_from_db` anchors the window on `datetime.now()` -- so the number of
 # TRADING ROWS this yields shrinks as the database ages. It must stay well clear of
@@ -102,7 +96,6 @@ def recalculate_all(incremental: bool = True, stale_hours: int = 6):
             if df.empty or len(df) < 60:
                 with lock:
                     sync_status["skipped"] += 1
-                    sync_status["current"] += 1
                 return
 
             if is_v4:
@@ -145,6 +138,7 @@ def recalculate_all(incremental: bool = True, stale_hours: int = 6):
                 ai_cache[cache_key] = ai_prob
 
             save_score_to_db(ticker, score, ai_prob, model_version=current_model_version)
+            save_indicators_to_db(ticker, df_for_model, model_version=current_model_version)
 
             with lock:
                 sync_status["updated"] += 1
@@ -173,7 +167,8 @@ def recalculate_all(incremental: bool = True, stale_hours: int = 6):
     logger.info(f"  Skipped:   {sync_status['skipped']}")
     logger.info(f"  Errors:    {sync_status['errors']}")
     logger.info("=" * 60)
+    return not sync_status["errors"] or sync_status["updated"] > 0
 
 
 if __name__ == "__main__":
-    recalculate_all()
+    sys.exit(0 if recalculate_all() else 1)

@@ -49,7 +49,7 @@ This document provides a detailed breakdown of the key Python modules in the sys
 **Purpose**: Centralized observability.
 
 * `setup_logger(name)`: Configures rotating file logs (10MB) and console output.
-* `AlertHandler`: Triggers `send_alert()` notifications on `ERROR` or `CRITICAL` events.
+* `AlertHandler`: Sends every `ERROR` and `CRITICAL` record of a `setup_logger()` logger to `ALERT_WEBHOOK_URL`, once and from a background thread. Does nothing while the variable is unset. See [Configuration](CONFIGURATION.md#error-alerts).
 
 ## Backend Modules (`backend/`)
 

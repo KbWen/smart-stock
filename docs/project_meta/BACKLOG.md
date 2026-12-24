@@ -9,12 +9,12 @@ This document tracks upcoming tasks and optimizations for the Smart Stock Select
 ## Low Priority / Experimental
 
 - [ ] **LLM Market Commentary**: Use an LLM to generate automated market sentiment analysis based on news feeds.
-- [ ] **Dockerization**: Create a `Dockerfile` and `docker-compose.yml` for easy deployment.
 
 ---
 
 ## ✅ Completed (Recent Highlights)
 
+- [x] **Dockerization**: `Dockerfile` and `docker-compose.yml`; the container seeds the offline demo on first start.
 - [x] **AI Core Refactoring**: Split `core/ai.py` into modular package structure (`trainer.py`, `predictor.py`).
 - [x] **CI Integration**: Established GitHub Actions for automated `pytest` verification.
 - [x] **Universal Logging**: Centralized logging system with rotation and alert hooks.

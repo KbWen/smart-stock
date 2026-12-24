@@ -6,7 +6,7 @@
  * Mock strategy: vi.mock the useCachedApi module so tests run in jsdom without
  * a network or React component tree.
  */
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderHook } from '@testing-library/react'
 import { useStockAnalysis } from '../useStockAnalysis'
 
@@ -24,13 +24,6 @@ vi.mock('../../lib/apiClient', () => ({
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-// Use local date (not UTC ISO) to match the hook's toDateString() comparison.
-// toLocaleDateString('en-CA') returns YYYY-MM-DD in local timezone — no manual padding needed.
-const _now = new Date()
-const TODAY = _now.toLocaleDateString('en-CA')
-const _yest = new Date(_now.getFullYear(), _now.getMonth(), _now.getDate() - 1)
-const YESTERDAY = _yest.toLocaleDateString('en-CA')
-
 const makeStockDetail = (overrides = {}) => ({
     ticker: '2330.TW',
     name: 'TSMC',
@@ -38,18 +31,22 @@ const makeStockDetail = (overrides = {}) => ({
     rise_score_breakdown: { total: 85, trend: 0.9, momentum: 0.7, volatility: 0.5 },
     ai_probability: 75,
     analyst_summary: 'Bullish',
-    updated_at: `${TODAY} 12:00:00`,
+    updated_at: '2026-12-24 12:00:00',
     signals: { squeeze: false, golden_cross: true, volume_spike: false },
     ...overrides,
 })
 
-const setupMock = (detailOverrides = {}, hookOverrides = {}) => {
-    mockUseCachedApi.mockReturnValue({
-        data: makeStockDetail(detailOverrides),
-        loading: false,
-        error: null,
-        refetch: vi.fn(),
-        ...hookOverrides,
+const setupMock = (detailOverrides = {}, history: Record<string, unknown> = {}) => {
+    mockUseCachedApi.mockImplementation((endpoint: unknown) => {
+        const isHistory = String(endpoint).endsWith('/history')
+        return {
+            data: isHistory ? [] : makeStockDetail(detailOverrides),
+            loading: false,
+            error: null,
+            isPlaceholder: false,
+            refetch: vi.fn(),
+            ...(isHistory ? history : {}),
+        }
     })
 }
 
@@ -92,32 +89,65 @@ describe('useStockAnalysis — recommendationBadge', () => {
         expect(result.current.recommendationBadge!.caption).toBeTruthy()
     })
 
-    it('suppresses the grade (資料不足) when model_health is unavailable, even with a probability', () => {
+    it('suppresses the grade when model_health is unavailable, even with a probability, without blaming the stock', () => {
         setupMock({ ai_probability: 75, model_health: { status: 'unavailable' } })
+        const { result } = renderHook(() => useStockAnalysis('2330.TW'))
+        expect(result.current.recommendationBadge!.text).toBe('AI 尚未訓練')
+    })
+
+    it('keeps 資料不足 for a stock that a working model cannot score', () => {
+        setupMock({ ai_probability: null, model_health: { status: 'ok' } })
         const { result } = renderHook(() => useStockAnalysis('2330.TW'))
         expect(result.current.recommendationBadge!.text).toBe('資料不足')
     })
+
+    it('does not call a loaded model without metrics untrained', () => {
+        setupMock({ ai_probability: 75, model_health: { status: 'unavailable', reason: 'no_metrics' } })
+        const { result } = renderHook(() => useStockAnalysis('2330.TW'))
+        expect(result.current.recommendationBadge!.text).toBe('AI 未經評估')
+    })
 })
 
-describe('useStockAnalysis — isDbStale', () => {
-    beforeEach(() => mockUseCachedApi.mockReset())
+// docs/specs/data-freshness-and-failures.md rule 6: the last bar decides, not the calculation time.
+describe('useStockAnalysis — price date', () => {
+    beforeEach(() => {
+        mockUseCachedApi.mockReset()
+        vi.useFakeTimers({ now: new Date('2026-12-24T15:00:00+08:00') })  // a Thursday, after the close
+    })
+    afterEach(() => vi.useRealTimers())
 
-    it('returns false when updated_at is today', () => {
-        setupMock({ updated_at: `${TODAY} 09:30:00` })
+    const bars = (...dates: string[]) => ({ data: dates.map((date) => ({ date, close: 1 })) })
+
+    it('takes the price date from the last stored bar of this stock', () => {
+        setupMock({}, bars('2026-12-23', '2026-12-24'))
         const { result } = renderHook(() => useStockAnalysis('2330.TW'))
-        expect(result.current.isDbStale).toBe(false)
+        expect(result.current.priceDate).toBe('2026-12-24')
+        expect(result.current.isPriceOld).toBe(false)
     })
 
-    it('returns true when updated_at is yesterday', () => {
-        setupMock({ updated_at: `${YESTERDAY} 09:30:00` })
+    it('is old when a newer session has closed, although the scores were calculated today', () => {
+        setupMock({ updated_at: '2026-12-24 14:30:00' }, bars('2026-12-23'))
         const { result } = renderHook(() => useStockAnalysis('2330.TW'))
-        expect(result.current.isDbStale).toBe(true)
+        expect(result.current.isPriceOld).toBe(true)
     })
 
-    it('returns false when updated_at is missing', () => {
-        setupMock({ updated_at: undefined })
+    it('is not old because of an old calculation time', () => {
+        setupMock({ updated_at: '2026-12-20 09:30:00' }, bars('2026-12-24'))
         const { result } = renderHook(() => useStockAnalysis('2330.TW'))
-        expect(result.current.isDbStale).toBe(false)
+        expect(result.current.isPriceOld).toBe(false)
+    })
+
+    it('does not judge without a price date', () => {
+        setupMock({ updated_at: '2026-01-01 09:30:00' }, bars())
+        const { result } = renderHook(() => useStockAnalysis('2330.TW'))
+        expect(result.current.priceDate).toBeUndefined()
+        expect(result.current.isPriceOld).toBe(false)
+    })
+
+    it('does not show the bars of the stock selected before', () => {
+        setupMock({}, { ...bars('2026-12-22'), isPlaceholder: true, loading: true })
+        const { result } = renderHook(() => useStockAnalysis('2330.TW'))
+        expect(result.current.priceDate).toBeUndefined()
     })
 })
 

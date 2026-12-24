@@ -40,7 +40,7 @@ describe('ScoreBreakdown — explainable screening', () => {
                 signals={{ squeeze: false, golden_cross: true, volume_spike: true }}
             />,
         )
-        expect(screen.getByText('KD 黃金交叉')).toBeTruthy()
+        expect(screen.getByText('KD 偏多')).toBeTruthy()
         expect(screen.getByText('爆量')).toBeTruthy()
         expect(screen.queryByText('低波壓縮')).toBeNull() // not fired
         expect(screen.getByText(/非經驗證的個別勝率/)).toBeTruthy()
@@ -97,5 +97,33 @@ describe('ScoreBreakdown — explainable screening', () => {
         )
         fireEvent.mouseEnter(screen.getByText('N/A').parentElement!)
         expect(screen.getByText(/歷史資料不足/)).toBeTruthy()
+    })
+
+    // docs/specs/data-freshness-and-failures.md rule 15
+    it('explains KD 偏多 as a state and not as a crossing', () => {
+        render(
+            <ScoreBreakdown
+                scores={SCORES}
+                aiProbability={50}
+                signals={{ squeeze: false, golden_cross: true, volume_spike: false }}
+            />,
+        )
+        fireEvent.mouseEnter(screen.getByText('KD 偏多').parentElement!)
+        expect(screen.getByRole('tooltip')).toHaveTextContent(/K 值在 D 值之上，且 K 低於 80/)
+        expect(screen.getByRole('tooltip')).toHaveTextContent(/不代表當天剛發生交叉/)
+    })
+
+    // rule 10
+    it('shows dashes for missing scores, and says that signals are unknown, not absent', () => {
+        render(
+            <ScoreBreakdown
+                scores={{ total: null, trend: null, momentum: null, volatility: null }}
+                aiProbability={null}
+                signals={null}
+            />,
+        )
+        expect(screen.getAllByText('—', { exact: false }).length).toBeGreaterThanOrEqual(4)
+        expect(screen.queryByText(/0\.0/)).toBeNull()
+        expect(screen.getByText(/指標資料不足/)).toBeTruthy()
     })
 })

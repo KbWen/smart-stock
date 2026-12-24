@@ -25,6 +25,10 @@ def get_tpex_info():
         return {}
 
 # ── 3. 批次下載，比對兩天收盤價 ───────────────
+def _trading_day(days, wanted):
+    """The last day with prices on or before `wanted` (weekend, holiday, before the close)."""
+    return max((d for d in days if d <= wanted), default=None)
+
 def compare_prices(all_info, date_new=None, date_old=None, min_volume=100000):
     today = datetime.now()
     if date_new is None:
@@ -39,16 +43,15 @@ def compare_prices(all_info, date_new=None, date_old=None, min_volume=100000):
     # 流動性過濾
     filtered_tickers = [t for t in tickers if all_info[t]["成交量"] >= min_volume]
     print(f"原始股票數: {len(tickers)}, 流動性符合 (成交量 >= {min_volume}): {len(filtered_tickers)}")
-    print(f"比對區間: {date_old} → {date_new}")
-
     if not filtered_tickers:
         return pd.DataFrame()
 
-    dl_start = (datetime.strptime(date_old, '%Y-%m-%d') - timedelta(days=2)).strftime('%Y-%m-%d')
+    dl_start = (datetime.strptime(date_old, '%Y-%m-%d') - timedelta(days=14)).strftime('%Y-%m-%d')
     dl_end = (datetime.strptime(date_new, '%Y-%m-%d') + timedelta(days=1)).strftime('%Y-%m-%d')
 
     chunk_size = 50
     results = []
+    days_found = False
 
     for i in range(0, len(filtered_tickers), chunk_size):
         batch = filtered_tickers[i:i+chunk_size]
@@ -64,7 +67,15 @@ def compare_prices(all_info, date_new=None, date_old=None, min_volume=100000):
                 close_data = close_data.to_frame()
                 
             close_data.index = close_data.index.strftime('%Y-%m-%d')
-            
+
+            if not days_found:  # the same two days for every batch
+                days = close_data.dropna(how='all').index
+                old_day, new_day = _trading_day(days, date_old), _trading_day(days, date_new)
+                if old_day is None or old_day == new_day:
+                    continue
+                date_old, date_new, days_found = old_day, new_day, True
+                print(f"比對區間: {date_old} → {date_new}")
+
             for ticker in close_data.columns:
                 try:
                     if date_old in close_data.index and date_new in close_data.index:
@@ -88,6 +99,8 @@ def compare_prices(all_info, date_new=None, date_old=None, min_volume=100000):
         except Exception:
             continue
             
+    if not days_found:
+        print(f"沒有下載到 {date_old} 至 {date_new} 的價格，無法比對。")
     if not results:
         return pd.DataFrame()
         

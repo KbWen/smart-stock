@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { useCachedApi } from './useCachedApi'
-import { invalidateApiCache } from '../lib/apiClient'
+import { useSyncStatus } from './useSyncStatus'
 import { BREADTH_COLOR, breadthOf } from '../lib/breadth'
+import { isPriceOld } from '../lib/freshness'
+import type { SignalFlags } from '../lib/verdict'
 
 export interface MarketHistory {
     timestamp: string
     bull_ratio: number
     market_temp: number
-    ai_sentiment: number
+    ai_sentiment: number | null
 }
 
 export interface ModelHealth {
@@ -17,9 +19,10 @@ export interface ModelHealth {
 }
 
 export interface MarketStatus {
-    bull_ratio: number
-    market_temp: number
-    ai_sentiment: number
+    bull_ratio: number | null
+    market_temp: number | null
+    ai_sentiment: number | null  // null = no stock has an AI probability
+    price_date?: string | null  // date of the last stored daily bar
     breadth_level: string
     total_stocks: number
     model_version: string
@@ -27,32 +30,30 @@ export interface MarketStatus {
     history?: MarketHistory[]
 }
 
+// null = not stored / not computable, shown as a dash and never as 0
 export interface StockCandidate {
     ticker: string
-    name: string
-    price: number
-    change_percent?: number
-    rise_score: number
-    ai_prob: number | null  // null = prediction unavailable (honest, not a fake 0)
-    signals?: string[]      // Legacy support for string tags
-    v4_signals?: {          // New structured signals
-        squeeze: boolean
-        golden_cross: boolean
-        volume_spike: boolean
-        rsi: number
-        macd_diff: number
-        rel_vol: number
+    name: string | null
+    price: number | null
+    change_percent?: number | null
+    rise_score: number | null
+    ai_prob: number | null
+    signals?: SignalFlags | null    // from the candidate list
+    v4_signals?: SignalFlags & {    // from bulk meta
+        rsi?: number | null
+        macd_diff?: number | null
+        rel_vol?: number | null
     }
     updated_at?: string
     // Simplified breakdown if merged
-    trend?: number
-    momentum?: number
-    volatility?: number
+    trend?: number | null
+    momentum?: number | null
+    volatility?: number | null
     sparkline?: { date: string; close: number }[]
 }
 
 export interface CandidateMeta {
-    updated_at?: string
+    updated_at?: string | null
 }
 
 export const useDashboardData = () => {
@@ -61,7 +62,7 @@ export const useDashboardData = () => {
         throttleMs: 600,
     })
 
-    const { data: candidateMeta, refetch: refetchCandidates } = useCachedApi<CandidateMeta[]>(
+    const { data: candidateMeta } = useCachedApi<CandidateMeta[]>(
         '/api/v4/sniper/candidates?limit=1',
         {
             fallbackData: [],
@@ -70,95 +71,10 @@ export const useDashboardData = () => {
         },
     )
 
-    const [syncStatus, setSyncStatus] = useState({
-        isSyncing: false,
-        total: 0,
-        current: 0,
-        failedCount: 0,
-        currentTicker: '',
-    })
+    const { syncStatus, triggerSync } = useSyncStatus()
 
     const breadth = useMemo(() => breadthOf(market?.breadth_level), [market])
     const riskColorClass = useMemo(() => BREADTH_COLOR[breadth], [breadth])
-
-    const lastUpdated = useMemo(() => {
-        return market?.history?.[market.history.length - 1]?.timestamp || '未知'
-    }, [market])
-
-    const dbUpdatedAt = candidateMeta?.[0]?.updated_at || '未知'
-
-    const isDbStale = useMemo(() => {
-        const updatedAt = candidateMeta?.[0]?.updated_at
-        if (!updatedAt) return false
-        const updated = new Date(updatedAt)
-        return updated.toDateString() !== new Date().toDateString()
-    }, [candidateMeta])
-
-    const refreshCandidates = useCallback(async () => {
-        invalidateApiCache('/api/market_status')
-        invalidateApiCache('/api/v4/sniper/candidates')
-        invalidateApiCache('/api/v4/meta')
-        await refetchCandidates()
-    }, [refetchCandidates])
-
-    const triggerSync = useCallback(async () => {
-        try {
-            setSyncStatus((prev) => ({ ...prev, isSyncing: true }))
-            await fetch('/api/sync', { method: 'POST' })
-        } catch (err) {
-            console.error('Failed to trigger sync', err)
-            setSyncStatus((prev) => ({ ...prev, isSyncing: false }))
-        }
-    }, [])
-
-    useEffect(() => {
-        let intervalId: any = null
-
-        const checkStatus = async () => {
-            try {
-                const res = await fetch('/api/sync/status')
-                if (res.ok) {
-                    const data = await res.json()
-                    const isNowSyncing = data.is_syncing
-
-                    setSyncStatus({
-                        isSyncing: isNowSyncing,
-                        total: data.total || 0,
-                        current: data.current || 0,
-                        failedCount: data.failed_count || 0,
-                        currentTicker: data.current_ticker || '',
-                    })
-
-                    if (isNowSyncing) {
-                        if (!intervalId) {
-                            intervalId = setInterval(checkStatus, 2000)
-                        }
-                    } else if (intervalId) {
-                        clearInterval(intervalId)
-                        intervalId = null
-                        // Refresh all views when sync finishes
-                        await refreshCandidates()
-                    }
-                }
-            } catch (err) {
-                console.error('Failed to fetch sync status', err)
-            }
-        }
-
-        // Check immediately on mount
-        void checkStatus()
-
-        // Also check if triggerSync has updated isSyncing to true
-        if (syncStatus.isSyncing && !intervalId) {
-            intervalId = setInterval(checkStatus, 2000)
-        }
-
-        return () => {
-            if (intervalId) {
-                clearInterval(intervalId)
-            }
-        }
-    }, [syncStatus.isSyncing, refreshCandidates])
 
     return {
         market,
@@ -169,10 +85,9 @@ export const useDashboardData = () => {
         isPlaceholder,
         marketError,
         riskColorClass,
-        lastUpdated,
-        dbUpdatedAt,
-        isDbStale,
-        refreshCandidates,
+        priceDate: market?.price_date,
+        isPriceOld: isPriceOld(market?.price_date),
+        calculatedAt: candidateMeta?.[0]?.updated_at,
         syncStatus,
         triggerSync,
     }

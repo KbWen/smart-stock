@@ -379,7 +379,7 @@ def test_api_v4_candidates_cache_key_respects_sort_and_version(monkeypatch):
 
     r1 = client.get("/api/v4/sniper/candidates?limit=1&sort=score")
     r2 = client.get("/api/v4/sniper/candidates?limit=1&sort=ai")
-    r3 = client.get("/api/v4/sniper/candidates?limit=1&sort=ai&version=v4.2")
+    r3 = client.get("/api/v4/sniper/candidates?limit=1&sort=ai&version=v4.20260101_0000")
 
     assert r1.status_code == 200
     assert r2.status_code == 200

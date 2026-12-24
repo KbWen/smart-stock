@@ -62,8 +62,8 @@ MODEL_SIGNING_KEY=<your-64-char-hex-key>
 3. 複製 `.sig` 到 `MODEL_PATH.sig`（使 default 模型也有對應簽名）
 
 ```
-models/
-├── model_sniper.pkl          ← 最新模型（symbolic copy）
+<MODEL_PATH 所在目錄，預設為專案根目錄>/
+├── model_sniper.pkl          ← 使用中的模型（最新版本的複本）
 ├── model_sniper.pkl.sha256   ← SHA256 checksum（自動）
 ├── model_sniper.pkl.sig      ← HMAC-SHA256 簽名（opt-in）
 ├── model_sniper_20260321_0800.pkl
@@ -131,8 +131,8 @@ ls -la *.sig
 
 # 4. 驗證簽名（Python）
 python - <<'EOF'
-import hashlib, hmac as _hmac
-key = open(".env").read().split("MODEL_SIGNING_KEY=")[1].strip()
+import hashlib, hmac as _hmac, os
+key = os.environ["MODEL_SIGNING_KEY"]
 data = open("model_sniper.pkl", "rb").read()
 expected = open("model_sniper.pkl.sig").read().strip()
 actual = _hmac.new(key.encode(), data, hashlib.sha256).hexdigest()
