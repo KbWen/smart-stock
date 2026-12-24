@@ -83,8 +83,9 @@ Stock list
   `{"squeeze": bool, "golden_cross": bool, "volume_spike": bool}` or `null` when no indicators are stored.
   `rsi_14`, `macd_diff` and `volume_ratio` are `number | null`. `version=latest` means the same as no version.
 - `GET /api/v4/meta`: inside `signals`, `rsi`, `macd_diff` and `rel_vol` are `number | null`; scores, `last_price`
-  and `change_percent` are `null` for a stock without a stored score. A `sparkline` holds the last 30 bars,
-  whatever their dates.
+  and `change_percent` are `null` for a stock that has indicators but no stored score. A ticker with neither
+  keeps the zeros of `meta-service-tests.md` AC3 (frozen). A `sparkline` holds the last 30 bars, whatever their
+  dates.
 - `GET /api/backtest`, `GET /api/strategies/compare`: rule 16.
 - `GET /api/transparency`: `model.reason`, the reason token of the model health.
 - `GET /api/stock/{ticker}` returns the same scores as `GET /api/v4/stock/{ticker}`.
@@ -100,4 +101,6 @@ Stock list
 ## Open questions
 
 - How complete must a new set of scores be to replace the old one? Default: 80% of the largest set.
+- Should `GET /api/v4/meta` return `null` instead of zeros for a ticker it knows nothing about? Default: no, the
+  frozen `meta-service-tests.md` says zeros; no page shows such a ticker.
 - When is a day's bar final? Default: 14:00 Taiwan time, half an hour after the close.
