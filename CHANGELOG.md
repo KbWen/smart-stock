@@ -1,5 +1,57 @@
 # Changelog
 
+## [Readable and honest failures] - 2026-12-24
+
+### A fresh clone works
+
+`./quickstart.sh` was the first command of the README, and on Linux and macOS it ended with
+"Permission denied", because the scripts were not marked as executable. They are now.
+
+The quickstart also said "Ready" when the web page had not been built; on Windows it did so even when
+installing the Python packages had failed. It now stops, names the step that failed and says what to
+do. It checks your Node.js version first: the build needs **20.19+ or 22.12+**, not 18 as the README
+said.
+
+### `.env` is ignored by git
+
+`.env.example` and the guides promised it, but it was not true. If you keep a `.env` in your clone,
+check with `git log --all -- .env` that it was never committed; if it was, replace the keys in it.
+Backup copies of the database (`storage.db.bak...`) are ignored as well.
+
+### Error alerts arrive
+
+Setting `ALERT_WEBHOOK_URL` never did anything. Now every error that the app logs is posted to that
+address, in the format of Slack webhooks (Discord: append `/slack`). A slow webhook does not slow the
+app down. A sync without a network logs an error for every stock, so at most 10 alerts are sent per
+minute and the rest arrives as a number. Without the variable nothing is sent, as before.
+
+### Scripts no longer report work they did not do
+
+- `scripts/validate_twse_prices.py` said "all match" when it had compared nothing. It now says how many
+  days it checked and ends with exit code 2 when there was none.
+- `scripts/migrate_scores_robust.py` turned missing scores into `0.0`. A missing score stays empty. The
+  script also uses the database of `DB_PATH` now. Scores that an earlier run set to 0 do not come back
+  by themselves; `python backend/recalculate.py` computes them again for the
+  current model.
+- `fetch_stocks.py` found nothing on Mondays and Tuesdays, because it compared with a price from the
+  weekend. It now takes the last trading day before each date and prints the two days it used.
+- `manage_models.py activate` could leave the checksum of the previous model behind, and the app then
+  refused to load the one you had chosen.
+
+### Documentation
+
+- `daily_run` **retrains the model every time**. The README said that it uses the existing one.
+- `USE_GPU` and the `WEIGHT_*` variables have no effect, and the configuration guide says so. The
+  variables for training labels, the backtest and alerts are now listed in `.env.example`.
+- The points of the Rise Score, the names of the log files and the rate limits match the code.
+
+### Dependencies
+
+`npm audit` listed 31 packages with known vulnerabilities, 5 of them critical. None is left in the
+packages that the web page itself uses. Seven entries remain in the lint tools, all through one
+package (`minimatch`), and are rated moderate. The frontend checks now also run the linter and stop at
+a new vulnerability rated high or critical.
+
 ## [Unknown Is Not Zero] - 2026-09-02
 
 An epic opened from a triage of the 12 GitHub issues left untouched since 2026-06-05. Two of its
