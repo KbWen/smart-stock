@@ -2,20 +2,14 @@
 
 # Claude Integration Entry
 
-`AGENTS.md` is auto-injected above via `@import` — governance rules, gates, and state model are already in context. This file only adds Claude-specific dispatch. **Do NOT duplicate rules from AGENTS.md here.**
+`AGENTS.md` is already in context via `@import`. This file only adds Claude-specific dispatch. **Do NOT duplicate AGENTS.md rules here.**
 
 ## Startup (every conversation)
 
-1. **At the start of a task, enter the governed flow in `AGENTS.md` before any file edit or completion claim — decide up front, not at the edit moment. No silent direct edits.**
-2. Classify task scope from the user's message:
-   - `tiny-fix` (< 3 files, no semantic change) → skip to Step 5.
-   - `quick-win` (1–2 modules, clear scope) → read SSoT (Step 3), skip Step 4.
-   - `feature` / `architecture-change` / `hotfix` / uncertain → continue.
-3. Read `.agentcortex/context/current_state.md` (SSoT). *(Skip for tiny-fix.)*
-4. Read `.agent/rules/engineering_guardrails.md`. *(Skip for tiny-fix and quick-win.)*
-5. If `.agentcortex/context/work/<worklog-key>.md` exists, read to resume. *(Skip for tiny-fix.)*
-
-Token budget rationale: conditional loading saves ~5,000 tokens for tiny-fix, ~3,500 tokens for quick-win. Full mechanics: `AGENTS.md §vNext State Model`.
+1. **Choose the way to work before any file edit, not at the edit moment** (`AGENTS.md §Agentic OS Runtime v1`, item 1):
+   - No command → what that item names; §Project Rules come before the first edit. Do not open the workflow files.
+   - A `/command`, the task of an unfinished Work Log, or another case named there → its workflow, which says what to read.
+2. If `.agentcortex/context/private/downstream-capabilities.yaml` declares `knowledge_sources:`, read that block; before planning or reviewing a change in a KB-routed domain, consult the declared KB per `AGENTS.md §vNext State Model`. A task outside the KB's routes needs no KB read. *(Skip for tiny-fix; absent file = nothing to read.)*
 
 ## Slash Commands
 
@@ -27,4 +21,4 @@ Skill metadata: `.agent/skills/*`. Full instructions: `.agents/skills/*/SKILL.md
 
 ## Validate
 
-Run `.agentcortex/bin/validate.sh` (bash) or `.agentcortex/bin/validate.ps1` (PowerShell).
+Run `.agentcortex/bin/validate.sh` or `.agentcortex/bin/validate.ps1` after changing framework files (`AGENTS.md`, `CLAUDE.md`, `.agent/`, `.agents/`, `.agentcortex/` outside `context/`) and at `/ship`; product-only changes do not need it.

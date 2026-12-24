@@ -58,11 +58,7 @@ jobs:
           done
           echo "All critical files present."
 
+      # Blocking. It used to be `continue-on-error` because .claude/ was gitignored, so
+      # validate.sh failed on every fresh checkout; those files are tracked now.
       - name: Run Repository Validation
-        # continue-on-error: validate.sh checks for framework-managed files
-        # (docs/CODEX_PLATFORM_GUIDE.md, .antigravity/rules.md) that are
-        # explicitly gitignored and cannot be committed. This step is advisory.
-        continue-on-error: true
-        run: |
-          chmod +x ./.agentcortex/bin/validate.sh
-          ./.agentcortex/bin/validate.sh
+        run: bash ./.agentcortex/bin/validate.sh

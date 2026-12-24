@@ -11,11 +11,11 @@
 
 ### 操作流程
 
-1. 部署模板
+1. 安裝（先把這個 repo clone 到專案旁邊）
 
 ```bash
-./installers/deploy_brain.sh .
-./.agentcortex/bin/validate.sh
+bash ../agentic-os/installers/deploy_brain.sh .
+bash .agentcortex/bin/validate.sh
 ```
 
 1. 開場提示（貼給 Agent）
@@ -34,6 +34,7 @@
 1. 依序執行
 
 - `/brainstorm`
+- `/spec`
 - `/plan`
 - `/test-skeleton` (TDD 推薦：實作前先出測試藍圖)
 - `/implement`
@@ -59,11 +60,11 @@ npm run lint
 
 ### 操作流程
 
-1. 部署模板
+1. 安裝（先把這個 repo clone 到專案旁邊）
 
 ```bash
-./installers/deploy_brain.sh .
-./.agentcortex/bin/validate.sh
+bash ../agentic-os/installers/deploy_brain.sh .
+bash .agentcortex/bin/validate.sh
 ```
 
 1. 開場提示（貼給 Agent）
@@ -87,7 +88,7 @@ npm run lint
 - `/implement`
 - `/review`
 - `/test`
-- `/handoff`
+- `/ship`
 
 ### 建議驗證命令
 

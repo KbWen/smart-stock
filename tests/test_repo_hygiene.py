@@ -113,3 +113,43 @@ def test_archived_worklog_filenames_end_in_md():
             f"archived file {entry!r} has a malformed name — every *.md "
             "validator silently skips files that do not end in .md"
         )
+
+
+def test_deployed_framework_files_are_not_gitignored():
+    """A file the framework deploys but git ignores exists only on the machine
+    that ran the deployer. A blanket `.claude/` ignore did exactly that: a fresh
+    clone (CI, a cloud session, a new contributor) lacked 24 files, among them
+    every review/implement agent, /spec and /hotfix, and validate.sh failed there
+    while it passed for the maintainer.
+    """
+    entries = [
+        line.split(" ")[1]
+        for line in _read(".agentcortex-manifest").splitlines()
+        if line.startswith(("core ", "scaffold ", "wrapper "))
+    ]
+    assert entries, "no entries parsed from .agentcortex-manifest"
+    # check-ignore exits 1 when nothing matches, so _git (which skips on
+    # non-zero) cannot be used here. --no-index also judges tracked files.
+    proc = subprocess.run(
+        ("git", "check-ignore", "--no-index", "--stdin"),
+        cwd=_ROOT, input="\n".join(entries), capture_output=True, text=True,
+        encoding="utf-8",
+    )
+    if proc.returncode not in (0, 1):
+        pytest.skip(f"git check-ignore failed: {proc.stderr.strip()}")
+    assert not proc.stdout.split(), (
+        f"deployed framework files are gitignored: {proc.stdout.split()}"
+    )
+
+
+def test_shell_scripts_are_checked_out_with_lf():
+    """The framework's .gitattributes covers only its own files, and a framework
+    update replaces an unedited copy. Losing this project's `*.sh` rule makes a
+    Windows clone (core.autocrlf=true) build a Docker image whose entrypoint
+    cannot start.
+    """
+    scripts = [p for p in _git("ls-files", "*.sh").splitlines() if p]
+    assert "docker-entrypoint.sh" in scripts
+    attrs = _git("check-attr", "eol", "--", *scripts).splitlines()
+    wrong = [a for a in attrs if not a.endswith(": eol: lf")]
+    assert not wrong, f"shell scripts without eol=lf: {wrong}"

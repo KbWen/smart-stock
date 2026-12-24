@@ -15,7 +15,7 @@ usage: Used by /bootstrap workflow when creating a new Work Log at .agentcortex/
 - Created Date: `<YYYY-MM-DD>`
 - Owner: `<session-id or username>`
 - Guardrails Mode: `<Full | Quick | Lite>`
-- Current Phase: `<bootstrap | plan | implement | review | test | handoff | ship>`
+- Current Phase: `<bootstrap | plan | implement | review | test | ship>`
 - Diff Base SHA: `<git-sha or none>` <!-- immutable: set once on first /implement -->
 - Checkpoint SHA: `<git-sha or none>` <!-- mutable: refresh each commit -->
 - Recommended Skills: `<comma-separated skill IDs or none>`
@@ -30,14 +30,14 @@ usage: Used by /bootstrap workflow when creating a new Work Log at .agentcortex/
 
 - Agent: `<model-name>`
 - Session: `<YYYY-MM-DD HH:MM UTC>`
-- Platform: `<claude-code | codex | antigravity | api>`
+- Platform: `<claude-code | codex-app | codex-web | gemini-cli | antigravity | api>`
 - Files Read: `<integer>` (optional — running count of file reads across this session for token-budget instrumentation; bootstrap may seed `0`, later phases may increment when material).
 
 ---
 
 ## Task Description
 
-> 1-3 sentences: what is being done and why.
+> Start with `User request (verbatim):` — the user's own words for the request and every constraint they stated (quote, do not summarize). Then 1-3 sentences: what is being done and why.
 
 none
 
@@ -54,7 +54,6 @@ none
 | implement | pending | — | — |
 | review | pending | — | — |
 | test | pending | — | — |
-| handoff | pending | — | — |
 | ship | pending | — | — |
 
 ---
@@ -72,7 +71,7 @@ none
 
 > Gate receipts written by each phase. Format: `- Gate: <phase> | Verdict: PASS | Classification: <type> | Timestamp: <ISO>`
 > **Critical**: `|` pipe separators are mandatory. Receipts placed inside markdown code fences are silently masked and NOT counted by validate.sh — always write receipts as plain list lines.
-> Receipt order-of-appearance is authoritative for phase progression; `Timestamp` is provenance metadata only (validators require it to be present and parseable, but do NOT enforce monotonic/chronological ordering).
+> Receipt order-of-appearance is authoritative for phase progression. `Timestamp` is written by the agent that writes the receipt and nothing verifies it: read it from the clock (`date -u +%Y-%m-%dT%H:%M:%SZ`) when the phase ends; never pre-fill or estimate it. Validators check only that it is present and parseable. A receipt records a phase that ran — never add one to satisfy a validator.
 
 none
 
@@ -167,7 +166,7 @@ none
 
 ## Resume
 
-> Populated by /handoff for feature/architecture-change tasks. Required: `State`, `Completed`, `Next`, `Context` fields; then `### Read Map`, `### Skip List`, `### Context Snapshot`; optionally `### Backlog Status`. validate.sh enforces the three `###` headings. Leave as `none` until /handoff runs.
+> Populated by /handoff, only when work is handed over. Required: `State`, `Completed`, `Next`, `Context` fields; then `### Read Map`, `### Skip List`, `### Context Snapshot`; optionally `### Backlog Status`. The validators ask for the three `###` headings once a handoff receipt is there. Otherwise leave `none`.
 
 none
 
@@ -175,7 +174,7 @@ none
 
 ## Test Gate Results
 
-> Test-phase gate outcome for `feature`/`architecture-change` logs (required at handoff/ship once an implement receipt exists; ref: `engineering_guardrails.md §12.2`). Record pass/fail counts + the test command. Leave `none` until `/test` runs.
+> Test-phase gate outcome for `feature`/`architecture-change` logs (required at ship once an implement receipt exists; ref: `engineering_guardrails.md §12.2`). Record pass/fail counts + the test command. Leave `none` until `/test` runs.
 
 none
 

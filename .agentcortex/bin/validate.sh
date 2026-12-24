@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# (#211) The Python tools this script runs would print in the console code page (cp950
+# renders an em dash as A1 58) while this script prints UTF-8; keep one encoding.
+export PYTHONIOENCODING=utf-8
 
 # --- CLI flags ---
 ACX_NO_PYTHON=0
@@ -429,44 +432,81 @@ fi
 # a genuine historical dangling ref cannot be cleanly removed (append-only chain
 # + git witness forbid entry deletion), so this SURFACES the gap for review
 # rather than blocking. Capability-by-presence; needs Python for robust JSON.
-if [[ -f "$ARCHIVE_INDEX_JSONL" ]] && [[ -n "$PYTHON_BIN" ]]; then
-  _acx_index_refs_py=$(cat <<'PYEOF'
+# The directory is the type: a final log lives in the archive ROOT (/ship §3),
+# while archive/work/ holds /handoff §6 compaction fragments that may share a
+# final log's basename, so a fragment never satisfies an entry. The Python below
+# is byte-identical to validate.ps1's (tests/ci/test_archive_name_collisions.py)
+# and prints detail lines, then a final `LEVEL|message` line, or `error`.
+if [[ -f "$ARCHIVE_INDEX_JSONL" ]]; then
+  if [[ -n "$PYTHON_BIN" ]]; then
+    _acx_index_refs_py=$(cat <<'PYEOF'
 import json, os, sys
-archive = os.path.dirname(os.path.abspath(sys.argv[1]))
+idx = sys.argv[1]
+archive = os.path.dirname(os.path.abspath(idx))
 missing = []
+misplaced = []
 seen = 0
 try:
-    with open(sys.argv[1], encoding="utf-8") as fh:
+    with open(idx, encoding='utf-8') as fh:
         for line in fh:
             line = line.strip()
             if not line:
                 continue
             try:
                 entry = json.loads(line)
-            except Exception:
+            except ValueError:
                 continue
-            log = entry.get("log")
-            if not log:
+            log = entry.get('log') if isinstance(entry, dict) else None
+            if not isinstance(log, str) or not log:
                 continue
             seen += 1
-            cands = [os.path.join(archive, log), os.path.join(archive, "work", log)]
-            if not any(os.path.exists(c) for c in cands):
+            if os.path.exists(os.path.join(archive, log)):
+                continue
+            if os.path.exists(os.path.join(archive, 'work', log)):
+                misplaced.append(log)
+            else:
                 missing.append(log)
-except OSError:
-    print("error")
+except Exception:
+    print('error')
     sys.exit(0)
-print(("missing:" + ",".join(missing)) if missing else ("ok:%d" % seen))
+verdict = []
+if missing:
+    print('  INDEX.jsonl references %d file(s) not present on disk: %s' % (len(missing), ','.join(missing)))
+    verdict.append('INDEX.jsonl referenced logs missing on disk: %d (dangling audit reference)' % len(missing))
+if misplaced:
+    print('  INDEX.jsonl references %d log(s) found only under archive/work/, the compaction-fragment directory; move each final log to the archive root: %s' % (len(misplaced), ','.join(misplaced)))
+    verdict.append('INDEX.jsonl referenced logs not in the archive root: %d (found only under archive/work/)' % len(misplaced))
+if verdict:
+    print('WARN|' + '; '.join(verdict))
+else:
+    print('PASS|INDEX.jsonl referenced logs all present on disk (%d checked)' % seen)
 PYEOF
 )
-  index_refs_result="$("$PYTHON_BIN" -c "$_acx_index_refs_py" "$ARCHIVE_INDEX_JSONL" 2>/dev/null)"
-  index_refs_level=PASS
-  index_refs_msg="INDEX.jsonl referenced logs all present on disk (${index_refs_result#ok:} checked)"
-  if [[ "$index_refs_result" == missing:* ]]; then
-    _acx_dangling="${index_refs_result#missing:}"
-    _acx_dangling_count="$(printf '%s' "$_acx_dangling" | tr ',' '\n' | grep -c '.')"
-    printf '  INDEX.jsonl references %s file(s) not present on disk: %s\n' "$_acx_dangling_count" "$_acx_dangling"
-    index_refs_level=WARN
-    index_refs_msg="INDEX.jsonl referenced logs missing on disk: ${_acx_dangling_count} (dangling audit reference)"
+    # Capture the exit code: under `set -e` a nonzero child would otherwise abort the
+    # whole run here, and a child that did not finish must not supply a verdict.
+    index_refs_rc=0
+    index_refs_result="$("$PYTHON_BIN" -c "$_acx_index_refs_py" "$ARCHIVE_INDEX_JSONL" 2>/dev/null)" || index_refs_rc=$?
+    index_refs_result="${index_refs_result//$'\r'/}"
+    index_refs_verdict="${index_refs_result##*$'\n'}"
+    [[ "$index_refs_rc" -eq 0 ]] || index_refs_verdict=""
+    case "$index_refs_verdict" in
+      PASS\|*|WARN\|*)
+        [[ "$index_refs_result" == *$'\n'* ]] && printf '%s\n' "${index_refs_result%$'\n'*}"
+        index_refs_level="${index_refs_verdict%%|*}"
+        index_refs_msg="${index_refs_verdict#*|}"
+        ;;
+      *)
+        # `error` or empty output = the check did not run; never report it as a PASS.
+        index_refs_level=WARN
+        index_refs_msg="INDEX.jsonl referenced-file check did not run (python error or empty output) -- verify manually"
+        ;;
+    esac
+  elif [[ "$ACX_NO_PYTHON" -eq 1 ]]; then
+    index_refs_level=SKIP
+    index_refs_msg="INDEX.jsonl referenced-file check -- python checks disabled (--no-python)"
+  else
+    index_refs_level=SKIP
+    index_refs_msg="INDEX.jsonl referenced-file check -- python unavailable"
   fi
   record_result "$index_refs_level" "$index_refs_msg"
 fi
@@ -643,13 +683,13 @@ check_contains_literal \
 
 # ADR-007: a present downstream-capabilities.yaml MUST be schema gate-safe
 # (gate-relaxation is REJECTED, never clamped). Absent file -> validator exits 0.
+# --root: the tool checks the file config.yaml §downstream_capabilities.path names (#190).
 CAP_VALIDATOR="$ROOT/.agentcortex/tools/validate_downstream_capabilities.py"
-CAP_FILE="$ROOT/.agentcortex/context/private/downstream-capabilities.yaml"
 if [[ -f "$CAP_VALIDATOR" ]]; then
   # python-present + gate-unsafe file -> FAIL (CI always has python). No-python host ->
   # WARN (advisory): the runtime guarantee there is bootstrap §1b agent-discipline, honest
   # per the framework no-python doctrine. (MissingPythonLevel is WARN, not a fake FAIL.)
-  run_python_check "downstream-capabilities gate-safety" WARN "$CAP_VALIDATOR" "$CAP_FILE"
+  run_python_check "downstream-capabilities gate-safety" WARN "$CAP_VALIDATOR" --root "$ROOT"
 else
   record_result SKIP "downstream-capabilities gate-safety -- validator not deployed (safe to ignore)"
 fi
@@ -676,6 +716,12 @@ run_python_check "ssot section caps (ship history + spec index)" WARN "$ROOT/.ag
 # WARN-tier / never-FAIL (tool ALWAYS exits 0); silent no-op until a fork sets
 # document_lifecycle.decision_disposition_since. No-python -> WARN; tool absent -> SKIP.
 run_python_check "decision disposition (archived work logs)" WARN "$ROOT/.agentcortex/tools/check_decision_disposition.py" --root "$ROOT"
+
+# ADR-006: test evidence freshness (docs/specs/test-evidence-freshness.md). FAILs a
+# current-branch log whose latest recorded test run failed before a PASS receipt, or
+# whose code changed after that run once a ship receipt exists. Opt-in: a log with no
+# `Test run:` line is not checked. No-python -> WARN; tool absent -> SKIP.
+run_python_check "test evidence freshness (current-branch work log)" WARN "$ROOT/.agentcortex/tools/record_test_run.py" check --root "$ROOT"
 
 # ADR-006: advisory Work Log `## External References` existence check (Spec/ADR
 # referents must exist on disk; PR/Issue referents are format-checked only, no
@@ -832,7 +878,7 @@ check_contains_literal \
   "ship workflow checklist includes archive step" \
   "ship workflow checklist missing archive step"
 
-# Phase verification contract: gated workflows must reference bootstrap §2a
+# Phase verification contract: gated workflows must reference bootstrap §2b
 phase_verify_files=(
   "$WORKFLOWS_DIR/plan.md"
   "$WORKFLOWS_DIR/implement.md"
@@ -960,7 +1006,8 @@ if [[ -d "$ROOT/docs/architecture" ]]; then
   for domain_doc in "$ROOT"/docs/architecture/*.md; do
     [[ -f "$domain_doc" ]] || continue
     [[ "$domain_doc" == *.log.md ]] && continue
-    if ! grep -Eq '^status:[[:space:]]*living$' "$domain_doc" || ! grep -Eq '^domain:[[:space:]]*[^[:space:]]+' "$domain_doc"; then
+    # [[:space:]]*$ absorbs the CR of a doc committed with CRLF (docs/ has no line-ending rule, #215).
+    if ! grep -Eq '^status:[[:space:]]*living[[:space:]]*$' "$domain_doc" || ! grep -Eq '^domain:[[:space:]]*[^[:space:]]+' "$domain_doc"; then
       printf '  domain doc candidate missing full L1 contract (status: living + domain:): %s\n' "$domain_doc"
       domain_doc_frontmatter_warn=$((domain_doc_frontmatter_warn + 1))
     fi
@@ -1018,7 +1065,7 @@ for review in "$ROOT"/docs/reviews/*.md; do
         printf '  routing_actions target_doc does not exist yet: %s (%s)\n' "$review" "$target"
         routing_action_warnings=$((routing_action_warnings + 1))
       fi
-    done < <(sed -n 's/^[[:space:]]*target_doc:[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$review")
+    done < <(tr -d '\r' < "$review" | sed -n 's/^[[:space:]]*target_doc:[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p')
     while IFS= read -r status; do
       [[ -z "$status" ]] && continue
       case "$status" in
@@ -1101,15 +1148,14 @@ else
     '*.acx-incoming' \
     '.openrouter/' \
     '.claude-chat/' \
-    '.cursor/' \
     '.antigravity/scratch/' \
     '# End Agentic OS Template - Downstream Ignore Defaults'; do
-    if ! printf '%s\n' "$DEPLOY_IGNORE_BLOCK" | grep -x -F -q -- "$pattern"; then
+    if ! grep -x -F -q -- "$pattern" <<< "$DEPLOY_IGNORE_BLOCK"; then
       printf '  deploy ignore block missing required pattern: %s\n' "$pattern"
       missing_patterns=$((missing_patterns + 1))
     fi
   done
-  if ! printf '%s\n' "$DEPLOY_IGNORE_BLOCK" | grep -F -q '.agentcortex/context/work/.gitkeep.md'; then
+  if ! grep -F -q '.agentcortex/context/work/.gitkeep.md' <<< "$DEPLOY_IGNORE_BLOCK"; then
     printf '  deploy ignore block missing .gitkeep.md negation pattern\n'
     missing_patterns=$((missing_patterns + 1))
   fi
@@ -1120,7 +1166,7 @@ else
     'deploy_brain.ps1' \
     'deploy_brain.cmd' \
     '.agentcortex-manifest'; do
-    if printf '%s\n' "$DEPLOY_IGNORE_BLOCK" | grep -x -F -q -- "$forbidden_downstream_pattern"; then
+    if grep -x -F -q -- "$forbidden_downstream_pattern" <<< "$DEPLOY_IGNORE_BLOCK"; then
       printf '  deploy ignore block must not include tracked file: %s\n' "$forbidden_downstream_pattern"
       missing_patterns=$((missing_patterns + 1))
     fi
@@ -1187,7 +1233,7 @@ if command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --git-dir >/dev/nu
     || _cur_branch="$(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null)" || true
   if [[ -n "$_cur_branch" && "$_cur_branch" != "HEAD" ]]; then
     # F10 (2026-07-11 receipt-integrity audit): apply the canonical Work Log
-    # key normalization (bootstrap.md:123-131) in full — (1) chars outside
+    # key normalization (bootstrap.md §1 step 2) in full — (1) chars outside
     # [a-zA-Z0-9._-] -> '-', (2) collapse '-' runs, (3) strip leading/trailing
     # '-'/'.', (4) lowercase, (5) truncate to 100 chars. Previously this only
     # replaced '/' with '-' and stayed case-sensitive, so an uppercase or
@@ -1269,9 +1315,9 @@ if [[ -d "$WORKLOG_DIR" ]]; then
   checkpoint_missing=0
   checkpoint_violation_list=""
   gate_evidence_missing=0
+  gate_evidence_missing_list=""
   legacy_gate_evidence_missing=0
   gate_progression_illegal=0
-  gate_progression_skipped=0
   phase_summary_missing=0
   sentinel_marker_missing=0
   test_gate_results_missing=0
@@ -1385,6 +1431,7 @@ if [[ -d "$WORKLOG_DIR" ]]; then
         # pre-Runtime-v4 log — you are actively shipping on this branch now.
         # Deny the legacy WARN downgrade and treat as a FAIL-tier miss.
         gate_evidence_missing=$((gate_evidence_missing + 1))
+        gate_evidence_missing_list="${gate_evidence_missing_list}  $(basename "$wl"): no ## Gate Evidence section\n"
       fi
     elif ! <<< "$wl_content" grep -qiE '^(`?- )?gate:.*verdict:'; then
       if [[ "$legacy_gate_evidence" -eq 1 ]] && [[ "$is_current_branch" -eq 0 ]]; then
@@ -1395,257 +1442,13 @@ if [[ -d "$WORKLOG_DIR" ]]; then
         # pre-Runtime-v4 log — you are actively shipping on this branch now.
         # Deny the legacy WARN downgrade and treat as a FAIL-tier miss.
         gate_evidence_missing=$((gate_evidence_missing + 1))
+        gate_evidence_missing_list="${gate_evidence_missing_list}  $(basename "$wl"): ## Gate Evidence has no receipt line\n"
       fi
     else
-      # Parse gate receipts and verify phase progression. Use PYTHON_BIN
-      # (set in the preamble) so the SKIP path is consistent with
-      # run_python_check — silent skips here previously produced PASS by
-      # accident when Python was unavailable.
-      if [[ -n "$PYTHON_BIN" ]]; then
-        # Python source passed via single-quoted heredoc → variable so that
-        # shell-special characters in the code (", `, $, ->) are NOT interpreted
-        # by bash. Previously this was an inline -c "..." double-quoted string;
-        # the embedded `"` and `->` leaked to the shell (created a stray file and
-        # corrupted the -c argument), silently disabling this entire check.
-        _acx_gate_py=$(cat <<'PYEOF'
-import sys, re
-# quick-win / unknown: implement can go directly to ship (fast path)
-LEGAL_DEFAULT = {
-    'bootstrap': ['plan'],
-    'plan':      ['implement'],
-    'implement': ['review','test','ship'],
-    'review':    ['implement','test','ship'],
-    'test':      ['ship','implement'],
-    'handoff':   ['ship','retro'],
-    'ship':      [],
-}
-# feature / architecture-change: must go through review+test+handoff; no shortcuts
-LEGAL_STRICT = {
-    'bootstrap': ['plan'],
-    'plan':      ['implement'],
-    'implement': ['review','test'],
-    'review':    ['implement','test'],
-    'test':      ['handoff','implement'],
-    # 'implement' = HANDEDOFF->IMPLEMENTING reverse edge (state_machine.md §Allowed
-    # Transitions: "ship Entry Condition fail; code change required"); the loop must
-    # then re-run review->test->handoff, still enforced by the M10 stale-review check.
-    'handoff':   ['ship','retro','implement'],
-    'ship':      [],
-}
-# hotfix: must review+test but handoff is optional (goes test->ship directly)
-# plan is always required per engineering_guardrails.md §10.2 — no implement shortcut
-LEGAL_HOTFIX = {
-    'bootstrap': ['plan'],
-    'plan':      ['implement'],
-    'implement': ['review','test'],
-    'review':    ['implement','test'],
-    'test':      ['ship','implement'],
-    'ship':      [],
-}
-content = sys.stdin.read()
-lines = content.splitlines()
-wl_class = ''
-for l in lines:
-    m = re.match(r'^-\s+(?:\*\*)?[Cc]lassification(?:\*\*)?\s*:\s+\`?([a-zA-Z][\w-]*)', l)
-    if not m:
-        # table form: | Classification | `feature` |
-        m = re.match(r'^\|\s*(?:\*\*)?[Cc]lassification(?:\*\*)?\s*\|\s*\`?([a-zA-Z][\w-]*)', l)
-    if m:
-        wl_class = m.group(1).lower()
-        break
-if wl_class in ('feature', 'architecture-change'):
-    LEGAL = LEGAL_STRICT
-elif wl_class == 'hotfix':
-    LEGAL = LEGAL_HOTFIX
-elif wl_class in ('quick-win', 'tiny-fix'):
-    LEGAL = LEGAL_DEFAULT
-else:
-    # H1: fail-closed for unknown/misspelled classification — use strictest transitions
-    # (mirrors the completeness check which also treats unknown as feature-level)
-    LEGAL = LEGAL_STRICT
-# H4: count STRUCTURED reclassification records in Drift Log (count-based, not position-based)
-# Requires format: Reclassif* <sep> ... <arrow> — rejects prose mentions like "considered but rejected"
-# e.g. "Reclassification: quick-win -> feature" matches; "reclassification considered" does not
-# Count-based: allows one reset per record; normal drift entries after reclassif do NOT invalidate it
-in_drift = False
-reclassify_count = 0
-for l in lines:
-    if re.match(r'^## Drift Log', l):
-        in_drift = True
-        continue
-    elif in_drift and re.match(r'^## ', l):
-        break
-    elif in_drift:
-        _rm = re.search(r'\bReclassif\w*\s*[:\-]\s*([\w-]+)\s*->\s*([\w-]+)', l)
-        if _rm and _rm.group(1).lower() != _rm.group(2).lower():
-            reclassify_count += 1
-# T48: section-scope gate parsing to ## Gate Evidence section only
-# T154: only the FIRST ## Gate Evidence section is authoritative
-# T175/T178/T241: fenced code blocks (backtick/tilde, 0-3 space indent per CommonMark)
-# T181/T242: HTML comment blocks (order-aware finditer left-to-right)
-# T243: fail-closed — if heading exists but suppressed, emit error
-# T244: run fence/comment tracking on EVERY line (was: only outside section)
-#   Prevents fenced content inside ## Gate Evidence from being collected as real receipts
-#   and prevents fence-parity leakage across the section boundary (opener inside → closer outside)
-# T247: track masked receipt-format lines inside the section during the main loop
-#   (replaces post-loop raw-rescan which had false-positives and false-negatives)
-RECEIPT_RE = re.compile(r'^(?:\x60?- )?gate:\s*\w+\s*\|', re.IGNORECASE)
-# Inside fences, lines may be indented; allow leading whitespace for masked-receipt detection
-MASKED_RECEIPT_RE = re.compile(r'^\s*(?:\x60?- )?gate:\s*\w+\s*\|', re.IGNORECASE)
-in_gate_evidence_section = False
-gate_evidence_seen = False
-gate_lines = []
-masked_receipt_in_section = False  # T247: receipt-format line was present but masked
-in_code_fence = False
-in_html_comment = False
-for l in lines:
-    was_in_fence = in_code_fence
-    if re.match(r'^ {0,3}(\x60{3,}|~{3,})', l):
-        in_code_fence = not in_code_fence
-    was_in_comment = in_html_comment
-    for _m in re.finditer(r'<!--|-->', l):
-        in_html_comment = (_m.group() == '<!--')
-    # masked: line is/was inside a fence or comment (fence marker lines are also masked)
-    masked = (was_in_fence or in_code_fence) or (was_in_comment or in_html_comment)
-    if re.match(r'^## Gate Evidence', l) and not gate_evidence_seen and not in_code_fence and not in_html_comment:
-        in_gate_evidence_section = True
-        gate_evidence_seen = True
-        continue
-    if in_gate_evidence_section and re.match(r'^## ', l) and not masked:
-        in_gate_evidence_section = False
-        continue
-    if in_gate_evidence_section:
-        if masked:
-            if MASKED_RECEIPT_RE.match(l):
-                masked_receipt_in_section = True  # T247: real receipt hidden in fence/comment
-        else:
-            gate_lines.append(l)
-# T243: fail-closed if heading exists but was suppressed (fence/comment blocked recognition)
-if not gate_evidence_seen:
-    if any(re.match(r'^## Gate Evidence', l) for l in lines):
-        print('incomplete:gate-evidence-suppressed (unclosed fence or HTML comment above ## Gate Evidence -- validate manually)')
-        sys.exit(0)
-# T245: fail-closed if fence/comment was left unclosed INSIDE Gate Evidence
-# (receipts inside the unclosed block are silently masked — signal rather than returning ok)
-if in_code_fence or in_html_comment:
-    print('incomplete:unterminated-fence-or-comment (unclosed code fence or HTML comment in ## Gate Evidence -- validate manually)')
-    sys.exit(0)
-# T247: no unmasked receipt collected but at least one was masked — targeted error
-# Uses main-loop masking state (no separate rescan), so it correctly respects
-# the first-section guard, fence/comment state, and masked ## headings.
-unmasked_receipt = any(RECEIPT_RE.match(l) for l in gate_lines)
-if gate_evidence_seen and not unmasked_receipt and masked_receipt_in_section:
-    print('incomplete:receipts-in-fence (Gate Evidence has receipt-format lines but all are inside code fences or HTML comments -- move receipts out of code blocks)')
-    sys.exit(0)
-gates = []
-has_ship_receipt = False  # H3: track ANY ship receipt regardless of verdict
-review_not_ready = False  # track pending re-review requirement after NOT READY reverse edge
-had_not_ready = False  # sticky: a review NOT READY reverse edge occurred (for remediation hint)
-resets_used = 0  # H4: track consumed reclassification records
-for l in gate_lines:
-    m = re.match(r'^(?:\x60?- )?gate:\s*(\w+)\s*\|', l, re.IGNORECASE)
-    if m:
-        phase = m.group(1).lower()
-        # H3: record ship presence BEFORE the verdict filter
-        if phase == 'ship':
-            has_ship_receipt = True
-        # supporting workflows are out-of-band; exclude to avoid false illegal-transition flags
-        if phase in ('retro', 'research', 'brainstorm', 'decide', 'audit', 'govern-audit'):
-            continue
-        # Only count PASS verdicts; NOT READY / FAIL are reverse edges, not forward progress
-        v = re.search(r'\|[^|]*verdict:\s*([A-Za-z _]+?)(\s*\||$)', l, re.IGNORECASE)
-        if v and v.group(1).strip().upper() != 'PASS':
-            # NOT READY / FAIL review is a reverse edge — discard the preceding
-            # implement to avoid a false-positive implement→implement pair after
-            # re-implementation (test.md §Step 5 reverse-edge; review.md §NOT READY)
-            if phase == 'review' and gates and gates[-1] == 'implement':
-                gates.pop()
-                review_not_ready = True  # flag: re-review required before test/ship
-                had_not_ready = True  # remember for the re-review remediation hint below
-            continue
-        # PASS verdict: if review PASS, clear the pending re-review flag
-        if phase == 'review':
-            review_not_ready = False
-        # H4: Reclassification reset — one reset per structured drift record; count-based
-        if phase == 'bootstrap' and gates and reclassify_count > resets_used:
-            gates = []
-            resets_used += 1
-        gates.append(phase)
-# Completeness check first — valid even with 1 gate (avoids early-return bypass)
-gate_set = set(gates)
-# H3: completeness triggers on ANY ship receipt, not just PASS ones
-if has_ship_receipt or 'ship' in gate_set:
-    if wl_class in ('feature', 'architecture-change'):
-        required = {'bootstrap','plan','implement','review','test','handoff'}
-    elif wl_class == 'hotfix':
-        required = {'bootstrap','plan','implement','review','test'}
-    elif wl_class == 'quick-win':
-        # H1: quick-win has real required phases — not an empty set
-        required = {'bootstrap','plan','implement'}
-    elif wl_class == 'tiny-fix':
-        # tiny-fix is exempt from gate ceremony (AGENTS.md §tiny-fix fast path)
-        required = set()
-    else:
-        # H1: fail-closed for unknown/misspelled classification — treat as feature
-        required = {'bootstrap','plan','implement','review','test','handoff'}
-    missing_phases = required - gate_set
-    if missing_phases:
-        print(f'incomplete:{",".join(sorted(missing_phases))} (classification:{wl_class or "unknown"})')
-        sys.exit(0)
-# NOT READY reverse-edge check: if review_not_ready is still set (no subsequent review
-# PASS cleared it), any test/handoff/ship in gates = re-review was skipped
-if review_not_ready and any(g in ('test','handoff','ship') for g in gates):
-    bad_next = next(g for g in gates if g in ('test','handoff','ship'))
-    print(f'illegal:NOT_READY-review->{bad_next} (re-review skipped after NOT READY — implement→review required per review.md)')
-    sys.exit(0)
-# Progression check requires 2+ gates; tiny-fix has no required phase sequence
-if len(gates) < 2 or wl_class == 'tiny-fix':
-    print('ok')
-    sys.exit(0)
-for i in range(1, len(gates)):
-    prev, curr = gates[i-1], gates[i]
-    allowed = LEGAL.get(prev, [])
-    if curr not in allowed:
-        if curr == 'review' and had_not_ready:
-            # A NOT-READY re-review reached PASS with no fresh implement PASS in
-            # between (the reverse edge popped the prior implement, so plan->review
-            # is now the illegal edge). Still a FAIL — but name the exact remedy
-            # instead of the bare illegal-edge text.
-            print(f'illegal:{prev}->review (NOT READY re-review: add a fresh "Gate: implement | Verdict: PASS" receipt for the fix BEFORE the re-review PASS -- review.md §Reverse Transition)')
-        else:
-            print(f'illegal:{prev}->{curr} (classification:{wl_class or "unknown"})')
-        sys.exit(0)
-# M10: stale-review check — if most recent implement follows most recent review,
-# then test/handoff/ship without a new review = stale review violation
-# (test.md §Step 5 reverse edge: implement-after-review MUST re-review before test)
-# quick-win and tiny-fix treat review as optional — re-review is NOT required.
-# Unknown/H1 fail-closed classifications follow feature rules, so M10 applies.
-if wl_class not in ('quick-win', 'tiny-fix'):
-    last_review_idx = max((i for i, g in enumerate(gates) if g == 'review'), default=-1)
-    last_impl_idx   = max((i for i, g in enumerate(gates) if g == 'implement'), default=-1)
-    if last_review_idx >= 0 and last_impl_idx > last_review_idx:
-        post_impl = gates[last_impl_idx + 1:]
-        if any(g in ('test', 'handoff', 'ship') for g in post_impl):
-            bad_next = next(g for g in post_impl if g in ('test', 'handoff', 'ship'))
-            print(f'illegal:implement-after-review->{bad_next} (stale review: implement occurred after last review PASS; re-review required)')
-            sys.exit(0)
-print('ok')
-PYEOF
-)
-        gate_check="$("$PYTHON_BIN" -c "$_acx_gate_py" <<< "$wl_content" 2>/dev/null)"
-        if [[ "$gate_check" == illegal:* ]]; then
-          printf '  illegal gate progression in %s: %s\n' "$(basename "$wl")" "${gate_check#illegal:}"
-          gate_progression_illegal=$((gate_progression_illegal + 1))
-        elif [[ "$gate_check" == incomplete:* ]]; then
-          printf '  incomplete gate receipts in %s: missing %s\n' "$(basename "$wl")" "${gate_check#incomplete:}"
-          gate_progression_illegal=$((gate_progression_illegal + 1))
-        fi
-      else
-        gate_progression_skipped=1
-        # Bash-only fallback (M9): even without Python, catch ship receipts missing
-        # minimum prerequisite gates (plan + implement). Cannot verify legal ordering
-        # but can detect obvious bypasses. Increments gate_progression_illegal so FAIL
-        # is recorded — a shipped log without plan/implement is always a violation.
+      # Gate order is checked once, after this loop, by check_gate_progression.py.
+      # Machines without Python keep this floor (M9): a shipped log needs plan
+      # and implement.
+      if [[ -z "$PYTHON_BIN" ]]; then
         if <<< "$wl_content" grep -qiE 'Gate:[[:space:]]*ship[[:space:]]*\|[^|]*Verdict:[[:space:]]*PASS'; then
           has_plan=$(<<< "$wl_content" grep -ciE 'Gate:[[:space:]]*plan[[:space:]]*\|[^|]*Verdict:[[:space:]]*PASS') || true
           has_impl=$(<<< "$wl_content" grep -ciE 'Gate:[[:space:]]*implement[[:space:]]*\|[^|]*Verdict:[[:space:]]*PASS') || true
@@ -1672,7 +1475,7 @@ PYEOF
     # Test Gate Results — engineering_guardrails.md §12.2 requires evidence be recorded
     # under "Test Gate Results" for feature/architecture-change work logs that have
     # reached the implement or later phase. WARN-only for historical logs.
-    # AC-6: FAIL for current-branch log when at handoff/ship phase without Test Gate Results.
+    # AC-6: FAIL for a shipped current-branch log without Test Gate Results.
     # Parse classification from list form ("- Classification:") or table form ("| Classification |")
     if [[ -n "$PYTHON_BIN" ]]; then
       # Python via single-quoted heredoc -> variable (verbatim; no bash metachar parsing)
@@ -1689,7 +1492,7 @@ for l in sys.stdin.read().splitlines():
     if m: print(m.group(1).lower()); break
 PYEOF
 )
-      wl_class="$(<<< "$wl_content" "$PYTHON_BIN" -c "$_acx_wlclass_py" 2>/dev/null)"
+      wl_class="$(<<< "$wl_content" "$PYTHON_BIN" -c "$_acx_wlclass_py" 2>/dev/null)" || true
     else
       # Python unavailable: list-form-only fallback.
       # (#336) Capture ALL matches then take the first line in bash. Piping sed
@@ -1701,18 +1504,27 @@ PYEOF
     fi
     if [[ "$wl_class" == "feature" || "$wl_class" == "architecture-change" ]]; then
       if <<< "$wl_content" grep -qi 'Gate: implement'; then
-        if ! <<< "$wl_content" grep -qiE '^#+[[:space:]]+Test Gate Results'; then
-          # AC-6: current-branch at handoff/ship → FAIL; otherwise WARN.
-          # Use gate-receipt presence only here (wl_phase_for_resume is set later in this iteration).
-          wl_at_handoff_ship=0
+        # (#233) The template ships this heading with body `none`, so the heading alone
+        # proves nothing: the section counts only when its body (minus blank lines and
+        # the template's `>` guidance) is non-empty and not `none`.
+        _tgr_body="$(<<< "$wl_content" awk '
+          { sub(/\r$/, "") }
+          /^#+[[:space:]]+Test Gate Results/ { inside = 1; next }
+          inside && (/^##?[[:space:]]/ || /^---[[:space:]]*$/) { exit }
+          inside && !/^[[:space:]]*>/ && NF { print }
+        ')"
+        _tgr_norm="$(printf '%s' "$_tgr_body" | tr -d '`.[:space:]' | tr '[:upper:]' '[:lower:]')"
+        if [[ -z "$_tgr_norm" || "$_tgr_norm" == "none" ]]; then
+          # AC-6: current-branch at ship → FAIL; otherwise WARN. A handoff may come before /test (slimmer-flow.md Rule 1).
+          wl_at_ship=0
           if [[ "$is_current_branch" -eq 1 ]]; then
-            if <<< "$wl_content" grep -qiE 'Gate:[[:space:]]*(handoff|ship)[[:space:]]*\|[^|]*Verdict:[[:space:]]*PASS'; then
-              wl_at_handoff_ship=1
+            if <<< "$wl_content" grep -qiE 'Gate:[[:space:]]*ship[[:space:]]*\|[^|]*Verdict:[[:space:]]*PASS'; then
+              wl_at_ship=1
             fi
           fi
-          if [[ "$wl_at_handoff_ship" -eq 1 ]]; then
+          if [[ "$wl_at_ship" -eq 1 ]]; then
             current_branch_gate_fail=$((current_branch_gate_fail + 1))
-            current_branch_gate_fail_list="${current_branch_gate_fail_list}  $(basename "$wl"): Test Gate Results section missing (required for architecture-change/feature at handoff/ship)\n"
+            current_branch_gate_fail_list="${current_branch_gate_fail_list}  $(basename "$wl"): Test Gate Results section missing or empty (required for architecture-change/feature at ship)\n"
           else
             test_gate_results_missing=$((test_gate_results_missing + 1))
           fi
@@ -1790,17 +1602,17 @@ PYEOF
       fi
     fi
     # Finding 5 (MEDIUM/HIGH): Handoff Resume Block completeness — prose rule (handoff.md §1a)
-    # requires all sub-sections only once feature/architecture-change work reaches
-    # handoff/ship. The Work Log template's pre-handoff `Resume: none` placeholder
-    # is valid and quick-win/hotfix paths are exempt from /handoff.
+    # requires all sub-sections only when a feature/architecture-change log was
+    # handed over. Ship needs no handoff (slimmer-flow.md Rule 1), so the Work Log
+    # template's `Resume: none` placeholder is valid at ship too.
     # AC-6: current-branch + resume_required + (absent ## Resume OR missing subsections) → FAIL.
     #        historical or present-with-incomplete → WARN.
     wl_phase_for_resume="$(<<< "$wl_content" grep -m1 -iE '^-[[:space:]]*\*?\*?Current Phase\*?\*?:' \
       | sed 's/.*Current Phase[^:]*:[[:space:]]*//' | tr -d '`\r' | tr '[:upper:]' '[:lower:]' | xargs)" || true
     resume_required=0
     if [[ "$wl_class" == "feature" || "$wl_class" == "architecture-change" ]]; then
-      if [[ "$wl_phase_for_resume" == "handoff" || "$wl_phase_for_resume" == "ship" ]] \
-         || <<< "$wl_content" grep -qiE 'Gate:[[:space:]]*(handoff|ship)[[:space:]]*\|[^|]*Verdict:[[:space:]]*PASS'; then
+      if [[ "$wl_phase_for_resume" == "handoff" ]] \
+         || <<< "$wl_content" grep -qiE 'Gate:[[:space:]]*handoff[[:space:]]*\|[^|]*Verdict:[[:space:]]*PASS'; then
         resume_required=1
       fi
     fi
@@ -1809,7 +1621,7 @@ PYEOF
         # AC-6: absent ## Resume section when required
         if [[ "$is_current_branch" -eq 1 ]]; then
           current_branch_gate_fail=$((current_branch_gate_fail + 1))
-          current_branch_gate_fail_list="${current_branch_gate_fail_list}  $(basename "$wl"): ## Resume section absent (required for architecture-change/feature at handoff/ship)\n"
+          current_branch_gate_fail_list="${current_branch_gate_fail_list}  $(basename "$wl"): ## Resume section absent (required for architecture-change/feature at handoff)\n"
         else
           handoff_resume_incomplete=$((handoff_resume_incomplete + 1))
         fi
@@ -1817,7 +1629,7 @@ PYEOF
         resume_body="$(<<< "$wl_content" sed -n '/^## Resume/,/^## /p')"
         missing_subsections=0
         for subsec in "Read Map" "Skip List" "Context Snapshot"; do
-          if ! printf '%s' "$resume_body" | grep -qiE "^###[[:space:]]+${subsec}"; then
+          if ! grep -qiE "^###[[:space:]]+${subsec}" <<< "$resume_body"; then
             missing_subsections=$((missing_subsections + 1))
           fi
         done
@@ -1879,22 +1691,21 @@ PYEOF
   fi
   if [[ "$gate_evidence_missing" -gt 0 ]]; then
     record_result FAIL "work logs missing gate evidence receipts: ${gate_evidence_missing}"
+    # #210: name the log and the expected line, not just a count.
+    printf '%b' "$gate_evidence_missing_list"
+    printf '  expected receipt line: - Gate: <phase> | Verdict: PASS | Classification: <tier> | Timestamp: <ISO>\n'
   elif [[ "$worklog_count" -gt 0 ]] && [[ "$legacy_gate_evidence_missing" -eq 0 ]]; then
     record_result PASS "all active work logs have gate evidence receipts"
   fi
   if [[ "$legacy_gate_evidence_missing" -gt 0 ]]; then
     record_result WARN "legacy work logs missing gate evidence receipts: ${legacy_gate_evidence_missing} (created before ${WORKLOG_GATE_EVIDENCE_LEGACY_CUTOFF})"
   fi
+  # ADR-006: order of gate receipts, one implementation for both validators.
+  if [[ "$worklog_count" -gt 0 ]]; then
+    run_python_check "gate evidence phase progression" "WARN" "$ROOT/.agentcortex/tools/check_gate_progression.py" --root "$ROOT"
+  fi
   if [[ "$gate_progression_illegal" -gt 0 ]]; then
-    record_result FAIL "work logs with illegal gate phase progression: ${gate_progression_illegal}"
-  elif [[ "$gate_progression_skipped" -eq 1 ]]; then
-    if [[ "$ACX_NO_PYTHON" -eq 1 ]]; then
-      record_result SKIP "gate evidence phase progression -- python checks disabled (--no-python)"
-    else
-      record_result WARN "gate evidence phase progression -- python unavailable (install Python 3.9+ for full validation)"
-    fi
-  elif [[ "$worklog_count" -gt 0 ]] && [[ "$gate_evidence_missing" -eq 0 ]] && [[ "$legacy_gate_evidence_missing" -eq 0 ]]; then
-    record_result PASS "gate evidence phase progression is legal"
+    record_result FAIL "work logs shipped without plan/implement gate: ${gate_progression_illegal}"
   fi
   if [[ "$phase_summary_missing" -gt 0 ]]; then
     record_result WARN "work logs missing Phase Summary section: ${phase_summary_missing}"
@@ -2006,12 +1817,12 @@ PYEOF
     # Extract gate evidence section lines (pipe-format receipts starting with "- Gate:")
     while IFS= read -r receipt_line; do
       # Each receipt must contain Verdict: (case-insensitive) and Classification: (case-insensitive)
-      if ! printf '%s' "$receipt_line" | grep -qiE '[Vv]erdict[[:space:]]*:'; then
+      if ! grep -qiE '[Vv]erdict[[:space:]]*:' <<< "$receipt_line"; then
         gate_schema_violations=$((gate_schema_violations + 1))
         gate_schema_violation_list="${gate_schema_violation_list}  malformed gate receipt (missing Verdict:) in ${wl_name}\n"
         break
       fi
-      if ! printf '%s' "$receipt_line" | grep -qiE '[Cc]lassification[[:space:]]*:'; then
+      if ! grep -qiE '[Cc]lassification[[:space:]]*:' <<< "$receipt_line"; then
         gate_schema_violations=$((gate_schema_violations + 1))
         gate_schema_violation_list="${gate_schema_violation_list}  malformed gate receipt (missing Classification:) in ${wl_name}\n"
         break
@@ -2019,7 +1830,7 @@ PYEOF
       # F7: Timestamp field must be present with a parseable ISO date (a full ISO
       # datetime like 2026-07-10T12:20:00Z is also accepted — the date-only regex
       # matches its leading YYYY-MM-DD).
-      if ! printf '%s' "$receipt_line" | grep -qiE 'Timestamp[[:space:]]*:[[:space:]]*[0-9]{4}-[0-9]{2}-[0-9]{2}'; then
+      if ! grep -qiE 'Timestamp[[:space:]]*:[[:space:]]*[0-9]{4}-[0-9]{2}-[0-9]{2}' <<< "$receipt_line"; then
         gate_schema_violations=$((gate_schema_violations + 1))
         gate_schema_violation_list="${gate_schema_violation_list}  malformed gate receipt (missing/unparseable Timestamp:) in ${wl_name}: ${receipt_line}\n"
         break
@@ -2070,7 +1881,7 @@ except Exception:
     print('unreadable')
 PYEOF
 )
-      stale_verdict="$("$PYTHON_BIN" -c "$_acx_stale_py" "$lockf" 2>/dev/null)"
+      stale_verdict="$("$PYTHON_BIN" -c "$_acx_stale_py" "$lockf" 2>/dev/null)" || stale_verdict="unreadable"
       case "$stale_verdict" in
         stale)
           printf '  stale advisory lock: %s\n' "$(basename "$lockf")"
@@ -2179,29 +1990,67 @@ else
   record_result WARN "optional guard hook sample is not present; guarded-write checks remain advisory only"
 fi
 
-# Work Log Phase Summary audit — pure bash, no Python hooks.
+# Work Log Phase Summary audit — pure bash/awk, no Python hooks.
 # Sentinel (⚡ ACX) and PreCompact enforcement is model self-attestation per
 # AGENTS.md. Audit happens here at validate-time on archived Work Logs:
 # every archived non-tiny-fix Work Log MUST have a non-empty `## Phase
 # Summary` section (replaces the runtime PreCompact hook intent).
+#
+# These audits and M8 below read the whole archive, so each is ONE process for
+# all files: a process per file made this the bulk of the run time on Windows.
+# Paths go in on stdin (no command-line length limit). awk prints the violating
+# paths and bash formats them; the output is captured by $(...) so that a failing
+# awk stops the run instead of reading as "no violations".
+# Blank characters are listed, not [[:space:]]: old mawk has no POSIX classes and
+# would match nothing without saying so.
 ARCHIVE_DIR="$ROOT/.agentcortex/context/archive"
 phase_summary_violations=0
 phase_summary_violation_list=""
 if [[ -d "$ARCHIVE_DIR" ]]; then
-  while IFS= read -r -d '' wl; do
-    classification="$(grep -m1 -E '^- \*?\*?Classification\*?\*?:' "$wl" 2>/dev/null | sed -E 's/.*Classification[^:]*:[[:space:]]*`?//; s/`.*//; s/[[:space:]]*$//')" || true
-    [[ "$classification" == "tiny-fix" ]] && continue
-    summary_body="$(awk '/^## Phase Summary/{found=1; next} found && /^## /{exit} found{print}' "$wl" 2>/dev/null | tr -d '[:space:]')"
-    if [[ -z "$summary_body" || "$summary_body" == "none" ]]; then
-      phase_summary_violations=$((phase_summary_violations + 1))
-      phase_summary_violation_list="${phase_summary_violation_list}  empty Phase Summary: ${wl#$ROOT/}\n"
-    fi
   # Exclude ship-history-*.md (case-insensitive `-iname` for parity with the PS
   # `-notlike` filter): compacted ship-history archives are not Work Logs and
   # carry no `## Phase Summary` contract (#171).
   # Also exclude global-lessons-archive*.md: the /retro chain-aware lesson
   # archive is not a Work Log and has no '## Phase Summary' contract (#141).
-  done < <(find "$ARCHIVE_DIR" -name '*.md' -not -name '.gitkeep*' -not -iname 'ship-history-*' -not -iname 'global-lessons-archive*' -print0 2>/dev/null || true)
+  # Archive root only (-maxdepth 1): archive/work/ holds /handoff §6 compaction
+  # fragments, which are not Work Logs either (#186).
+  _acx_audit_out="$({ find "$ARCHIVE_DIR" -maxdepth 1 -name '*.md' -not -name '.gitkeep*' -not -iname 'ship-history-*' -not -iname 'global-lessons-archive*' 2>/dev/null || true; } | LC_ALL=C awk '
+    BEGIN {
+      nul = sprintf("%c", 0)
+      while ((getline path) > 0) {
+        cls = ""; have_cls = 0; found = 0; body_done = 0; body = ""
+        while ((getline line < path) > 0) {
+          sub(/\r$/, "", line)
+          # Classification: first matching line, key case-sensitive.
+          if (!have_cls && line ~ /^- \*?\*?Classification\*?\*?:/) {
+            have_cls = 1
+            cls = line
+            sub(/.*Classification[^:]*:[ \t\n\v\f\r]*`?/, "", cls)
+            sub(/`.*/, "", cls)
+            sub(/[ \t\n\v\f\r]*$/, "", cls)
+            if (length(nul) == 1) gsub(nul, "", cls)
+          }
+          # Body: from the first "## Phase Summary" to the next "## " heading.
+          if (body_done) continue
+          if (line ~ /^## Phase Summary/) { found = 1; continue }
+          if (!found) continue
+          if (line ~ /^## /) { body_done = 1; continue }
+          # Only "" and "none" matter, so stop collecting past four characters.
+          if (length(body) < 5) {
+            gsub(/[ \t\n\v\f\r]+/, "", line)
+            if (length(nul) == 1) gsub(nul, "", line)
+            body = body line
+          }
+        }
+        close(path)
+        if (cls != "tiny-fix" && (body == "" || body == "none")) print path
+      }
+    }')"
+  while IFS= read -r wl; do
+    [[ -n "$wl" ]] || continue
+    phase_summary_violations=$((phase_summary_violations + 1))
+    phase_summary_violation_list="${phase_summary_violation_list}  empty Phase Summary: ${wl#$ROOT/}\n"
+  done <<< "$_acx_audit_out"
 fi
 if [[ "$phase_summary_violations" -gt 0 ]]; then
   record_result WARN "archived Work Logs with empty Phase Summary: ${phase_summary_violations}"
@@ -2210,26 +2059,42 @@ else
   record_result PASS "archived Work Logs have non-empty Phase Summary (or none archived yet)"
 fi
 
-# M7: Gate completeness audit for archived Work Logs (bash-only, WARN — historical records).
+# M7: Gate completeness audit for archived Work Logs (bash/awk, WARN — historical records).
 # Checks that ship receipts are preceded by minimum required gates. WARN not FAIL
 # because archives are immutable historical records; violations indicate past governance gaps.
 archive_gate_violations=0
 archive_gate_violation_list=""
 if [[ -d "$ARCHIVE_DIR" ]]; then
-  while IFS= read -r -d '' wl; do
-    wl_content="$(cat "$wl" 2>/dev/null)"
-    [[ -z "$wl_content" ]] && continue
-    arc_class="$(<<< "$wl_content" grep -m1 -E '^- \*?\*?[Cc]lassification\*?\*?:' | sed -E 's/.*[Cc]lassification[^:]*:[[:space:]]*`?//; s/`.*//; s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')" || true
-    [[ "$arc_class" == "tiny-fix" ]] && continue
-    if <<< "$wl_content" grep -qiE 'Gate:[[:space:]]*ship[[:space:]]*\|[^|]*Verdict:[[:space:]]*PASS'; then
-      arc_has_plan=$(<<< "$wl_content" grep -ciE 'Gate:[[:space:]]*plan[[:space:]]*\|[^|]*Verdict:[[:space:]]*PASS') || true
-      arc_has_impl=$(<<< "$wl_content" grep -ciE 'Gate:[[:space:]]*implement[[:space:]]*\|[^|]*Verdict:[[:space:]]*PASS') || true
-      if [[ "$arc_has_plan" -eq 0 ]] || [[ "$arc_has_impl" -eq 0 ]]; then
-        archive_gate_violations=$((archive_gate_violations + 1))
-        archive_gate_violation_list="${archive_gate_violation_list}  archived gate bypass: ${wl#$ROOT/}\n"
-      fi
-    fi
-  done < <(find "$ARCHIVE_DIR" -name '*.md' -not -name '.gitkeep*' -print0 2>/dev/null || true)
+  _acx_audit_out="$({ find "$ARCHIVE_DIR" -name '*.md' -not -name '.gitkeep*' 2>/dev/null || true; } | LC_ALL=C awk '
+    BEGIN {
+      nul = sprintf("%c", 0)
+      while ((getline path) > 0) {
+        cls = ""; have_cls = 0; ship = 0; plan = 0; impl = 0
+        while ((getline line < path) > 0) {
+          if (length(nul) == 1) gsub(nul, "", line)
+          sub(/\r$/, "", line)
+          if (!have_cls && line ~ /^- \*?\*?[Cc]lassification\*?\*?:/) {
+            have_cls = 1
+            cls = line
+            sub(/.*[Cc]lassification[^:]*:[ \t\n\v\f\r]*`?/, "", cls)
+            sub(/`.*/, "", cls)
+            sub(/[ \t\n\v\f\r]*$/, "", cls)
+            cls = tolower(cls)
+          }
+          low = tolower(line)
+          if (low ~ /gate:[ \t\n\v\f\r]*ship[ \t\n\v\f\r]*\|[^|]*verdict:[ \t\n\v\f\r]*pass/) ship = 1
+          if (low ~ /gate:[ \t\n\v\f\r]*plan[ \t\n\v\f\r]*\|[^|]*verdict:[ \t\n\v\f\r]*pass/) plan = 1
+          if (low ~ /gate:[ \t\n\v\f\r]*implement[ \t\n\v\f\r]*\|[^|]*verdict:[ \t\n\v\f\r]*pass/) impl = 1
+        }
+        close(path)
+        if (cls != "tiny-fix" && ship && (!plan || !impl)) print path
+      }
+    }')"
+  while IFS= read -r wl; do
+    [[ -n "$wl" ]] || continue
+    archive_gate_violations=$((archive_gate_violations + 1))
+    archive_gate_violation_list="${archive_gate_violation_list}  archived gate bypass: ${wl#$ROOT/}\n"
+  done <<< "$_acx_audit_out"
 fi
 if [[ "$archive_gate_violations" -gt 0 ]]; then
   record_result WARN "archived Work Logs with ship receipt but missing plan/implement gates (historical governance gap): ${archive_gate_violations}"
@@ -2243,21 +2108,30 @@ fi
 archive_gate_schema_violations=0
 archive_gate_schema_violation_list=""
 if [[ -d "$ARCHIVE_DIR" ]]; then
-  while IFS= read -r -d '' wl; do
-    wl_name="$(basename "$wl")"
-    while IFS= read -r receipt_line; do
-      if ! printf '%s' "$receipt_line" | grep -qiE '[Vv]erdict[[:space:]]*:'; then
-        archive_gate_schema_violations=$((archive_gate_schema_violations + 1))
-        archive_gate_schema_violation_list="${archive_gate_schema_violation_list}  malformed gate receipt (missing Verdict:) in ${wl_name}\n"
-        break
-      fi
-      if ! printf '%s' "$receipt_line" | grep -qiE '[Cc]lassification[[:space:]]*:'; then
-        archive_gate_schema_violations=$((archive_gate_schema_violations + 1))
-        archive_gate_schema_violation_list="${archive_gate_schema_violation_list}  malformed gate receipt (missing Classification:) in ${wl_name}\n"
-        break
-      fi
-    done < <(grep -iE '^\-[[:space:]]+[Gg]ate[[:space:]]*:' "$wl" 2>/dev/null || true)
-  done < <(find "$ARCHIVE_DIR" -name '*.md' -not -name '.gitkeep*' -print0 2>/dev/null || true)
+  _acx_audit_out="$({ find "$ARCHIVE_DIR" -name '*.md' -not -name '.gitkeep*' 2>/dev/null || true; } | LC_ALL=C awk '
+    BEGIN {
+      nul = sprintf("%c", 0)
+      while ((getline path) > 0) {
+        bad = ""
+        while ((getline line < path) > 0) {
+          sub(/\r$/, "", line)
+          low = tolower(line)
+          if (low !~ /^-[ \t\n\v\f\r]+gate[ \t\n\v\f\r]*:/) continue
+          if (length(nul) == 1) gsub(nul, "", low)
+          if (low !~ /verdict[ \t\n\v\f\r]*:/) bad = "Verdict"
+          else if (low !~ /classification[ \t\n\v\f\r]*:/) bad = "Classification"
+          if (bad != "") break
+        }
+        close(path)
+        if (bad != "") print bad ":" path
+      }
+    }')"
+  while IFS= read -r row; do
+    [[ -n "$row" ]] || continue
+    wl="${row#*:}"
+    archive_gate_schema_violations=$((archive_gate_schema_violations + 1))
+    archive_gate_schema_violation_list="${archive_gate_schema_violation_list}  malformed gate receipt (missing ${row%%:*}:) in ${wl##*/}\n"
+  done <<< "$_acx_audit_out"
 fi
 if [[ "$archive_gate_schema_violations" -gt 0 ]]; then
   record_result WARN "archived Work Log gate receipts missing required fields (Verdict/Classification): ${archive_gate_schema_violations}"
@@ -2278,46 +2152,55 @@ elif [[ ! -d "$ARCHIVE_DIR" ]]; then
 elif [[ -n "$PYTHON_BIN" ]] && [[ -d "$ARCHIVE_DIR" ]]; then
   archive_broken_links=0
   archive_broken_link_list=""
-  while IFS= read -r -d '' arch_file; do
-    # Python via single-quoted heredoc -> variable (verbatim; no bash metachar parsing)
-    _acx_brokenlink_py=$(cat <<'PYEOF'
-import re, sys
+  # Python via single-quoted heredoc -> variable (verbatim; no bash metachar parsing)
+  _acx_brokenlink_py=$(cat <<'PYEOF'
+import os, re, sys
 from pathlib import Path
-f = Path(sys.argv[1])
-try:
-    text = f.read_text(encoding='utf-8', errors='replace')
-except Exception:
-    print(0)
-    sys.exit(0)
+# stdin: the archive directory as bash writes it, then one file per line as find
+# prints it. argv[1] is that same directory as this interpreter receives it: Git
+# Bash rewrites arguments into Windows paths, but not stdin, so rebuild each path.
+prefix, *names = os.fsdecode(sys.stdin.buffer.read()).split('\n')
+# One block per file: the platform line end inside a block, a bare newline after
+# it. $(...) drops the final line end of each block, so none keeps a stray CR.
+sys.stdout.reconfigure(newline='\n')
 # Match [label](target) where target is not http/https and not anchor-only
 link_re = re.compile(r'\[(?:[^\]]*)\]\(([^)]+)\)')
 count = 0
-for m in link_re.finditer(text):
-    tgt = m.group(1).strip()
-    # Skip external URLs and pure anchors
-    if tgt.startswith(('http://', 'https://')) or tgt.startswith('#'):
+for name in filter(None, names):
+    f = Path(sys.argv[1] + name[len(prefix):])
+    try:
+        text = f.read_text(encoding='utf-8', errors='replace')
+    except Exception:
         continue
-    # Strip inline anchor from path
-    path_part = tgt.split('#')[0]
-    if not path_part:
-        continue
-    resolved = (f.parent / path_part).resolve()
-    if not resolved.exists():
-        print(f'  broken relative link in {str(f)}: {tgt}')
-        count += 1
+    found = []
+    for m in link_re.finditer(text):
+        tgt = m.group(1).strip()
+        # Skip external URLs and pure anchors
+        if tgt.startswith(('http://', 'https://')) or tgt.startswith('#'):
+            continue
+        # Strip inline anchor from path
+        path_part = tgt.split('#')[0]
+        if not path_part:
+            continue
+        resolved = (f.parent / path_part).resolve()
+        if not resolved.exists():
+            found.append(f'  broken relative link in {str(f)}: {tgt}')
+    if found:
+        count += len(found)
+        sys.stdout.write(os.linesep.join(found) + '\n')
 # Print count as last line so caller reads from stdout (exit-code wraps at 256)
 print(count)
 PYEOF
 )
-    broken_output="$("$PYTHON_BIN" -c "$_acx_brokenlink_py" "$arch_file" 2>/dev/null)"
-    file_count=$(printf '%s\n' "$broken_output" | tail -1)
-    file_count=${file_count:-0}
-    if [[ "$file_count" =~ ^[0-9]+$ ]] && [[ "$file_count" -gt 0 ]]; then
-      archive_broken_links=$((archive_broken_links + file_count))
-      diagnostic=$(printf '%s\n' "$broken_output" | head -n -1)
-      [[ -n "$diagnostic" ]] && archive_broken_link_list="${archive_broken_link_list}${diagnostic}\n"
-    fi
-  done < <(find "$ARCHIVE_DIR" -maxdepth 2 -name '*.md' -not -name '.gitkeep*' -print0 2>/dev/null)
+  broken_output="$({ printf '%s\n' "$ARCHIVE_DIR"; find "$ARCHIVE_DIR" -maxdepth 2 -name '*.md' -not -name '.gitkeep*' 2>/dev/null || true; } | "$PYTHON_BIN" -c "$_acx_brokenlink_py" "$ARCHIVE_DIR" 2>/dev/null)" \
+    || broken_output=$'  archived link check did not run (python error)\n1'
+  file_count=$(printf '%s\n' "$broken_output" | tail -1)
+  file_count=${file_count:-0}
+  if [[ "$file_count" =~ ^[0-9]+$ ]] && [[ "$file_count" -gt 0 ]]; then
+    archive_broken_links=$file_count
+    diagnostic=$(printf '%s\n' "$broken_output" | head -n -1)
+    [[ -n "$diagnostic" ]] && archive_broken_link_list="${diagnostic}\n"
+  fi
   if [[ "$archive_broken_links" -gt 0 ]]; then
     record_result WARN "archived markdown files contain broken relative links (depth mismatch — strip or fix links when archiving from current_state.md): ${archive_broken_links}"
     printf '%b' "$archive_broken_link_list"
@@ -2428,7 +2311,8 @@ if [[ -f "$CURRENT_STATE" ]]; then
   # pipe early; with set -o pipefail the upstream printf's SIGPIPE (141) would
   # fail the whole script intermittently when $cs_content is large. <<< reads a
   # temp file, so early exit cannot break a pipe.
-  adr_index_section="$(awk '/\*\*ADR Index\*\*:/{found=1; next} found && /^- \*\*/{exit} found{print}' <<<"$cs_content")"
+  # The header line itself counts: the template ends in "(none yet)", and an AI replaces that in place (#254).
+  adr_index_section="$(awk '/\*\*ADR Index\*\*:/{found=1; print; next} found && /^- \*\*/{exit} found{print}' <<<"$cs_content")"
   adr_missing_count=0
   adr_missing_list=""
   adr_phantom_count=0
@@ -2438,7 +2322,7 @@ if [[ -f "$CURRENT_STATE" ]]; then
       for adr_file in "$adr_dir"/ADR-*.md; do
         [[ -f "$adr_file" ]] || continue
         rel_path="${adr_file#$ROOT/}"
-        if ! printf '%s' "$adr_index_section" | grep -qF "$rel_path"; then
+        if ! grep -qF "$rel_path" <<< "$adr_index_section"; then
           adr_missing_count=$((adr_missing_count + 1))
           adr_missing_list="$adr_missing_list  not indexed: $rel_path\n"
         fi
@@ -2452,7 +2336,7 @@ if [[ -f "$CURRENT_STATE" ]]; then
       adr_phantom_count=$((adr_phantom_count + 1))
       adr_phantom_list="$adr_phantom_list  phantom index entry: $indexed_adr\n"
     fi
-  done < <(printf '%s' "$adr_index_section" | grep -oE '[^ ]+\.md' | grep -i 'ADR-')
+  done < <(printf '%s' "$adr_index_section" | tr '`(' '  ' | grep -oE '[^ ]+\.md' | grep -i 'ADR-')
   if [[ "$adr_missing_count" -gt 0 || "$adr_phantom_count" -gt 0 ]]; then
     adr_msg=""
     [[ "$adr_missing_count" -gt 0 ]] && adr_msg="${adr_missing_count} disk ADR(s) not in index"
@@ -2497,7 +2381,7 @@ $(awk '!found && /^## Spec Index Archive/{found=1; next} found && /^##/{exit} fo
           continue
         fi
         rel_path="${spec_file#$ROOT/}"
-        if ! printf '%s' "$spec_index_section" | grep -qF "$rel_path"; then
+        if ! grep -qF "$rel_path" <<< "$spec_index_section"; then
           spec_missing_count=$((spec_missing_count + 1))
           spec_missing_list="$spec_missing_list  not indexed: $rel_path\n"
         fi
@@ -2537,7 +2421,7 @@ $(awk '!found && /^## Spec Index Archive/{found=1; next} found && /^##/{exit} fo
   # Active Backlog consistency
   PRODUCT_BACKLOG="$ROOT/docs/specs/_product-backlog.md"
   if [[ -f "$PRODUCT_BACKLOG" ]]; then
-    if printf '%s' "$cs_content" | grep -qE '^- \*\*Active Backlog\*\*:[[:space:]]*none'; then
+    if grep -qE '^- \*\*Active Backlog\*\*:[[:space:]]*none' <<< "$cs_content"; then
       record_result FAIL 'SSoT Active Backlog consistency: _product-backlog.md exists but SSoT Active Backlog is "none"'
       echo '  fix: set Active Backlog to `docs/specs/_product-backlog.md` in current_state.md via /ship'
     else
@@ -2579,9 +2463,9 @@ fi
 if [[ -f "$BACKLOG_FILE" ]]; then
   backlog_header="$(grep -m1 '|.*Feature.*|' "$BACKLOG_FILE" 2>/dev/null || true)"
   missing_cols=()
-  echo "$backlog_header" | grep -q 'Kind'     || missing_cols+=("Kind")
-  echo "$backlog_header" | grep -q 'Labels'   || missing_cols+=("Labels")
-  echo "$backlog_header" | grep -q 'Priority' || missing_cols+=("Priority")
+  grep -q 'Kind' <<< "$backlog_header"     || missing_cols+=("Kind")
+  grep -q 'Labels' <<< "$backlog_header"   || missing_cols+=("Labels")
+  grep -q 'Priority' <<< "$backlog_header" || missing_cols+=("Priority")
   if [[ ${#missing_cols[@]} -eq 0 ]]; then
     record_result PASS "backlog schema: Kind/Labels/Priority columns present"
 
@@ -2669,9 +2553,9 @@ if [[ -f "$BACKLOG_FILE" ]]; then
   # (1) YAML frontmatter required fields: title, created, status
   backlog_fm="$(awk 'NR==1 && /^---[[:space:]]*$/ {infm=1; next} infm && /^---[[:space:]]*$/ {exit} infm {print}' "$BACKLOG_FILE")"
   fm_missing=()
-  printf '%s\n' "$backlog_fm" | grep -qE '^title:'   || fm_missing+=("title")
-  printf '%s\n' "$backlog_fm" | grep -qE '^created:' || fm_missing+=("created")
-  printf '%s\n' "$backlog_fm" | grep -qE '^status:'  || fm_missing+=("status")
+  grep -qE '^title:' <<< "$backlog_fm"   || fm_missing+=("title")
+  grep -qE '^created:' <<< "$backlog_fm" || fm_missing+=("created")
+  grep -qE '^status:' <<< "$backlog_fm"  || fm_missing+=("status")
   if [[ ${#fm_missing[@]} -eq 0 ]]; then
     record_result PASS "backlog frontmatter: required fields (title, created, status) present"
   else
@@ -2682,9 +2566,9 @@ if [[ -f "$BACKLOG_FILE" ]]; then
   # (2) Feature Inventory structural columns: #, Status, Tier (complements Kind/Labels/Priority above)
   backlog_hdr="$(grep -m1 '|.*Feature.*|' "$BACKLOG_FILE" 2>/dev/null || true)"
   struct_missing=()
-  echo "$backlog_hdr" | grep -qE '\|[[:space:]]*#[[:space:]]*\|' || struct_missing+=("#")
-  echo "$backlog_hdr" | grep -q 'Status' || struct_missing+=("Status")
-  echo "$backlog_hdr" | grep -q 'Tier'   || struct_missing+=("Tier")
+  grep -qE '\|[[:space:]]*#[[:space:]]*\|' <<< "$backlog_hdr" || struct_missing+=("#")
+  grep -q 'Status' <<< "$backlog_hdr" || struct_missing+=("Status")
+  grep -q 'Tier' <<< "$backlog_hdr"   || struct_missing+=("Tier")
   if [[ ${#struct_missing[@]} -eq 0 ]]; then
     record_result PASS "backlog structure: #/Status/Tier columns present"
   else
@@ -2697,8 +2581,8 @@ if [[ -f "$BACKLOG_FILE" ]]; then
   # cell (Dependencies use —/#N/dates, Spec File holds paths, Feature holds prose).
   bad_status=""
   while IFS= read -r brow; do
-    echo "$brow" | grep -qE '^\|[[:space:]]*[0-9]+[[:space:]]*\|' || continue
-    if ! echo "$brow" | grep -qE '\|[[:space:]]*(Pending|In Progress|Shipped|Deferred|Cancelled)[[:space:]]*\|'; then
+    grep -qE '^\|[[:space:]]*[0-9]+[[:space:]]*\|' <<< "$brow" || continue
+    if ! grep -qE '\|[[:space:]]*(Pending|In Progress|Shipped|Deferred|Cancelled)[[:space:]]*\|' <<< "$brow"; then
       bnum="$(echo "$brow" | sed -E 's/^\|[[:space:]]*([0-9]+).*/\1/')"
       bad_status="${bad_status} #${bnum}"
     fi
@@ -2894,7 +2778,7 @@ if [[ -d "$ROOT/docs/specs" ]]; then
     status_val="$(awk '/^---/{if(n++) exit} /^status:/{print}' "$spec" | sed 's/status:[[:space:]]*//' | tr -d '\r' | xargs)"
     if [[ -z "$status_val" ]]; then
       spec_missing_frontmatter=$((spec_missing_frontmatter + 1))
-    elif ! printf '%s' "$status_val" | grep -qE "^(${VALID_SPEC_STATUSES})$"; then
+    elif ! grep -qE "^(${VALID_SPEC_STATUSES})$" <<< "$status_val"; then
       spec_bad_status=$((spec_bad_status + 1))
     fi
   done
@@ -2924,10 +2808,13 @@ else
   record_result SKIP "docs/specs/ status frontmatter -- no governed specs present (meta/_* and .gitkeep.md excluded)"
 fi
 
-# ACX phase shim skill-existence check: for each .claude/agents/acx-*.md,
-# verify that any skill name listed under skills: which maps to a .agent/skills/
-# stub file actually has a SKILL.md body in .agents/skills/. Claude Code
-# built-in skills (no corresponding stub file) are silently skipped.
+# ACX phase shim skill-resolution check: for each .claude/agents/acx-*.md,
+# any skill name listed under skills: that is an agentic-os skill (has a
+# .agent/skills/ stub file) must exist at .claude/skills/<name>/SKILL.md --
+# the only project path Claude Code resolves skills: from. The framework's own
+# bodies live in .agents/skills/, which Claude Code does not read, so a preload
+# without the .claude/skills/ copy injects nothing (runtime-verified 2026-12-22,
+# backlog #249). Names without a stub (user or plugin skills) are skipped.
 AGENTS_DIR="$ROOT/.claude/agents"
 if [[ -d "$AGENTS_DIR" ]]; then
   shim_skill_errors=0
@@ -2948,8 +2835,8 @@ if [[ -d "$AGENTS_DIR" ]]; then
           skill_name="${BASH_REMATCH[1]%$'\r'}"
           skill_dir="$ROOT/.agent/skills/$skill_name"
           if [[ -f "$skill_dir" ]]; then
-            if [[ ! -f "$ROOT/.agents/skills/$skill_name/SKILL.md" ]]; then
-              printf '  shim skill missing SKILL.md: %s (referenced in %s)\n' "$skill_name" "$(basename "$shim")"
+            if [[ ! -f "$ROOT/.claude/skills/$skill_name/SKILL.md" ]]; then
+              printf '  shim skill not resolvable by Claude Code: %s (referenced in %s; no .claude/skills/%s/SKILL.md)\n' "$skill_name" "$(basename "$shim")" "$skill_name"
               shim_skill_errors=$((shim_skill_errors + 1))
             fi
           fi
@@ -2963,7 +2850,7 @@ if [[ -d "$AGENTS_DIR" ]]; then
   if [[ "$shim_count" -eq 0 ]]; then
     record_result SKIP "acx phase shim skill check -- no acx-*.md shims found in .claude/agents/"
   elif [[ "$shim_skill_errors" -gt 0 ]]; then
-    record_result FAIL "acx phase shim skill references are broken: ${shim_skill_errors} missing SKILL.md"
+    record_result FAIL "acx phase shim skill references are broken: ${shim_skill_errors} not resolvable from .claude/skills/"
   else
     record_result PASS "acx phase shim skill references are all valid (${shim_count} shims checked)"
   fi
@@ -3045,7 +2932,7 @@ for _st_spec in "$ROOT"/docs/specs/*.md; do
   # Condition 1: primary_domain contains "governance" (case-insensitive).
   # Use || true on grep to avoid set -e exit when grep finds no match.
   _st_domain="$(printf '%s' "$_st_fm" | grep -i '^primary_domain:' | head -1 | sed 's/^[^:]*:[[:space:]]*//' || true)"
-  if ! printf '%s' "$_st_domain" | grep -qi 'governance'; then
+  if ! grep -qi 'governance' <<< "$_st_domain"; then
     continue
   fi
   # Condition 2: created: >= 2026-06-10 (lexical). Missing = grandfathered, skip.
@@ -3062,7 +2949,7 @@ for _st_spec in "$ROOT"/docs/specs/*.md; do
     continue
   fi
   # Condition 4: no signal_tier: line present.
-  if printf '%s' "$_st_fm" | grep -q '^signal_tier:'; then
+  if grep -q '^signal_tier:' <<< "$_st_fm"; then
     continue
   fi
   _st_warn_files+=("$_st_base")
@@ -3079,6 +2966,82 @@ else
 fi
 
 echo ""
+# --- Do the entry files load the framework's rules? (same code in deploy.sh and validate.sh) ---
+# Prints rules (names the routing index), import (pulls in AGENTS.md) or none. An @import
+# inside a code span or fenced block is text, not an import:
+# https://code.claude.com/docs/en/memory. validate.ps1 Get-EntryState is the twin.
+_acx_entry_state() {
+    if grep -qF '.agent/workflows/routing.md' "$1"; then
+        echo rules
+        return 0
+    fi
+    LC_ALL=C awk '
+        function run(s, c,   k) { k = 0; while (c != "" && substr(s, k + 1, 1) == c) k++; return k }
+        function closing(s, n,   p, k) {
+            p = 1
+            while (p <= length(s)) {
+                if (substr(s, p, 1) != "`") { p++; continue }
+                k = run(substr(s, p), "`")
+                if (k == n) return p
+                p += k
+            }
+            return 0
+        }
+        {
+            line = $0
+            sub(/\r$/, "", line)
+            if (NR == 1) sub(/^\357\273\277/, "", line)
+            body = line
+            sub(/^[ \t]+/, "", body)
+            c = substr(body, 1, 1)
+            n = run(body, c)
+            rest = substr(body, n + 1)
+            if (fence != "") {
+                if (c == fence && n >= width && rest ~ /^[ \t]*$/) fence = ""
+                next
+            }
+            if (n >= 3 && (c == "~" || (c == "`" && index(rest, "`") == 0))) { fence = c; width = n; next }
+            text = ""
+            while ((i = index(line, "`")) > 0) {
+                text = text substr(line, 1, i - 1)
+                line = substr(line, i)
+                n = run(line, "`")
+                rest = substr(line, n + 1)
+                j = closing(rest, n)
+                text = text "`"
+                line = j ? substr(rest, j + n) : rest
+            }
+            if ((" " text line " ") ~ /[ \t]@(\.\/)?AGENTS\.md[ \t]/) { found = 1; exit }
+        }
+        END { print (found ? "import" : "none") }
+    ' "$1"
+}
+
+# _acx_entry_notice <project root>: one line per entry file that loads none of the rules.
+_acx_entry_notice() {
+    local root="$1" pair name
+    if [ -f "$root/AGENTS.md" ] && [ "$(_acx_entry_state "$root/AGENTS.md")" != rules ]; then
+        if [ -f "$root/AGENTS.md.acx-incoming" ]; then
+            echo "  AGENTS.md (every tool): merge AGENTS.md.acx-incoming into it. Copy the ACX:SAFETY-FLOOR block word for word."
+        else
+            echo "  AGENTS.md (every tool): rename your file, re-run deploy, then add your text to the new AGENTS.md. Keep its ACX:SAFETY-FLOOR block word for word."
+        fi
+    fi
+    for pair in "CLAUDE.md (Claude Code)" "GEMINI.md (Gemini)"; do
+        name="${pair%% *}"
+        if [ -f "$root/$name" ] && [ "$(_acx_entry_state "$root/$name")" = none ]; then
+            echo "  $pair: Add this line to it: @AGENTS.md"
+        fi
+    done
+}
+_entry_notice="$(_acx_entry_notice "$ROOT")"
+if [[ -n "$_entry_notice" ]]; then
+  echo "NOTE: governance is not active yet. These files are your own version and load none of the rules:"
+  printf '%s\n' "$_entry_notice"
+  if [[ "$_entry_notice" == "  AGENTS.md"* ]]; then
+    echo "  The AGENTS.md FAILs above come from this."
+  fi
+fi
 printf 'Summary: pass=%s warn=%s fail=%s skip=%s\n' "$PASS_COUNT" "$WARN_COUNT" "$FAIL_COUNT" "$SKIP_COUNT"
 if [[ "$FAIL_COUNT" -gt 0 ]]; then
   echo "Agentic OS integrity check failed"
