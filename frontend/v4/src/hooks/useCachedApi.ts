@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { fetchJsonWithCache, getCachedData } from '../lib/apiClient'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { fetchJsonWithCache, getCachedData, onApiReload } from '../lib/apiClient'
 
 interface UseCachedApiOptions<T> {
     fallbackData?: T | null
@@ -8,16 +8,42 @@ interface UseCachedApiOptions<T> {
     enabled?: boolean
 }
 
-interface UseCachedApiResult<T> {
+export interface UseCachedApiResult<T> {
+    /** An answer of the current endpoint, else the fallback. Never the answer of another endpoint. */
     data: T | null
     loading: boolean
     error: Error | null
+    /** True while `data` is the fallback because the current endpoint has not answered yet. */
     isPlaceholder: boolean
+    /** Same function on every render, so it is safe in dependency lists. */
     refetch: () => Promise<void>
+}
+
+interface EndpointState<T> {
+    endpoint: string
+    data: T | null
+    isPlaceholder: boolean
+    loading: boolean
+    error: Error | null
+}
+
+/** What is known about an endpoint before its request: the cached answer or the fallback. */
+function initialState<T>(endpoint: string, fallbackData: T | null): EndpointState<T> {
+    const cached = getCachedData<T>(endpoint)
+    return {
+        endpoint,
+        data: cached ?? fallbackData,
+        isPlaceholder: cached === undefined,
+        loading: true,
+        error: null,
+    }
 }
 
 /**
  * Reusable hook for cached API requests with fallback support.
+ *
+ * Data, error and loading belong to the endpoint they came from. A failed refresh of the same
+ * endpoint keeps the last real data next to `error`.
  */
 export function useCachedApi<T>(
     endpoint: string,
@@ -30,74 +56,50 @@ export function useCachedApi<T>(
         enabled = true,
     } = options
 
-    const [data, setData] = useState<T | null>(fallbackData)
-    const [loading, setLoading] = useState<boolean>(enabled)
-    const [error, setError] = useState<Error | null>(null)
-    const [isPlaceholder, setIsPlaceholder] = useState<boolean>(true)
+    const active = enabled && Boolean(endpoint)
+    const [state, setState] = useState(() => initialState<T>(endpoint, fallbackData))
+    // During render, not in an effect: an effect would show the former endpoint's numbers for one frame.
+    if (state.endpoint !== endpoint) {
+        setState(initialState<T>(endpoint, fallbackData))
+    }
     const requestIdRef = useRef(0)
-    const isPlaceholderRef = useRef(true)
-
-    useEffect(() => {
-        isPlaceholderRef.current = isPlaceholder
-    }, [isPlaceholder])
 
     const fetchData = async (signal?: AbortSignal): Promise<void> => {
-        if (!enabled || !endpoint) {
-            setLoading(false)
-            return
-        }
+        if (!active) return
         const requestId = ++requestIdRef.current
-        setLoading(true)
-        setError(null)
-        try {
-            const response = await fetchJsonWithCache<T>(endpoint, ttlMs, throttleMs, signal)
+        const update = (change: Partial<EndpointState<T>>): void => {
             if (requestId !== requestIdRef.current || signal?.aborted) return
-            setData(response)
-            setIsPlaceholder(false)
+            setState((current) => (current.endpoint === endpoint ? { ...current, ...change } : current))
+        }
+        update({ loading: true, error: null })
+        try {
+            const data = await fetchJsonWithCache<T>(endpoint, ttlMs, throttleMs, signal)
+            update({ data, isPlaceholder: false, loading: false })
         } catch (err) {
-            if (signal?.aborted) {
-                return
-            }
-            if (requestId !== requestIdRef.current) {
-                return
-            }
-            setError(err as Error)
-            // Keep stale data during refresh; only fall back when no resolved data exists.
-            if (isPlaceholderRef.current) {
-                setData(fallbackData)
-            }
-        } finally {
-            if (requestId === requestIdRef.current && !signal?.aborted) {
-                setLoading(false)
-            }
+            update({ error: err as Error, loading: false })
         }
     }
 
     useEffect(() => {
-        if (!enabled || !endpoint) {
-            setLoading(false)
-            return
-        }
-
         const controller = new AbortController()
-
-        // SWR: Try to load from cache immediately
-        const cached = getCachedData<T>(endpoint)
-        if (cached) {
-            setData(cached)
-            setIsPlaceholder(false)
-        }
-
         void fetchData(controller.signal)
         return () => controller.abort()
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [endpoint, enabled])
 
+    const fetchRef = useRef(fetchData)
+    useEffect(() => {
+        fetchRef.current = fetchData
+    })
+    const refetch = useCallback(() => fetchRef.current(), [])
+
+    useEffect(() => onApiReload(() => void refetch()), [refetch])
+
     return {
-        data,
-        loading,
-        error,
-        isPlaceholder,
-        refetch: fetchData,
+        data: state.data,
+        loading: active && state.loading,
+        error: state.error,
+        isPlaceholder: state.isPlaceholder,
+        refetch,
     }
 }

@@ -13,6 +13,11 @@ const invalidationGen = new Map<string, number>()
 const DEFAULT_TTL_MS = 60_000
 const DEFAULT_THROTTLE_MS = 500
 
+/** An HTTP answer that was not 2xx. No `status` means that no usable answer arrived. */
+export interface ApiError extends Error {
+    status?: number
+}
+
 /**
  * Fetch JSON with lightweight in-memory cache and throttle control.
  *
@@ -50,7 +55,9 @@ export async function fetchJsonWithCache<T>(
     const requestGen = invalidationGen.get(endpoint) ?? 0
     const request = fetch(endpoint, { signal }).then(async (response) => {
         if (!response.ok) {
-            throw new Error(`Request failed: ${endpoint}`)
+            const err = new Error(`Request failed: ${endpoint}`) as ApiError
+            err.status = response.status
+            throw err
         }
 
         const data = (await response.json()) as T
@@ -94,8 +101,31 @@ export function getCachedData<T>(endpoint: string): T | undefined {
     return (responseCache.get(endpoint) as CacheRecord<T> | undefined)?.data
 }
 
-export interface MutationError extends Error {
-    status?: number
+// Views that are on screen and want new data when the stored data changed.
+const reloadListeners = new Set<() => void>()
+
+/** Registers a view for `reloadApiData`; returns the function that removes it. */
+export function onApiReload(listener: () => void): () => void {
+    reloadListeners.add(listener)
+    return () => {
+        reloadListeners.delete(listener)
+    }
+}
+
+/** Drops every cached answer and lets all views on the page load again (after a sync). */
+export function reloadApiData(): void {
+    invalidateApiCache('/api/')
+    for (const listener of [...reloadListeners]) listener()
+}
+
+/** Why a request failed, for the user. The server's own texts are English. */
+export function describeRequestError(err: unknown): string {
+    const status = (err as ApiError | null | undefined)?.status
+    if (status === undefined) return '沒有收到後端的回應，請確認後端運作後重試。'
+    if (status === 429) return '請求太頻繁，請約一分鐘後再試。'
+    if (status === 503) return '資料庫暫時無法使用，請稍後再試。'
+    if (status >= 500) return `伺服器發生錯誤（${status}），請稍後再試。`
+    return `伺服器沒有接受這個請求（${status}）。`
 }
 
 /**
@@ -103,7 +133,7 @@ export interface MutationError extends Error {
  *
  * Sends `X-Requested-With: XMLHttpRequest` to stay consistent with the app's
  * lightweight CSRF defense on mutating endpoints. On a non-2xx response it
- * throws a `MutationError` carrying the HTTP `status` and the server's generic
+ * throws an `ApiError` carrying the HTTP `status` and the server's generic
  * `detail` message (never a raw stack — the backend already scrubs those).
  */
 export async function mutateJson<T>(
@@ -142,7 +172,7 @@ export async function mutateJson<T>(
         } catch {
             /* non-JSON error body — keep the generic message */
         }
-        const err = new Error(detail) as MutationError
+        const err = new Error(detail) as ApiError
         err.status = response.status
         throw err
     }
