@@ -16,11 +16,12 @@ A composite score (0-100) indicating the technical strength of a stock. It is co
 
 ### V2 Indicators
 
-The optimized set of technical indicators introduced in V4.1. Computed by `core/indicators_v2.py`.Key differences from V1 include 20-day look-ahead labeling for training and stricter "Golden Cross" definitions.
+The optimized set of technical indicators introduced in V4.1. Computed by `core/indicators_v2.py`. Key differences from V1 include 20-day look-ahead labeling for training.
 
 ## Technical Terms
 
-* **Golden Cross**: When a short-term moving average (e.g., SMA 20) crosses above a long-term moving average (e.g., SMA 60). In this system, it also applies to KD and MACD indicators.
+* **Golden Cross**: The day on which a short-term moving average (e.g., SMA 20) crosses above a long-term one (e.g., SMA 60). An event, not a state.
+* **KD bullish (KD 偏多)**: Every day with K above D and K below 80. This is a state that can last for many days, not a crossing. The API and the database call it `golden_cross` and `kd_cross_flag`, which are older names.
 * **Squeeze**: A period of low volatility where Bollinger Bands contract, often preceding a significant price breakout.
 * **Regime**: The current market state (Bullish, Bearish, or Choppy). The AI model uses regime detection to adjust its confidence thresholds.
 * **Ensemble V4**: The current AI architecture, combining Gradient Boosting, Random Forest, and MLP (Multi-Layer Perceptron) models to predict the probability of a "Win" outcome.

@@ -45,6 +45,8 @@ All of these are real demo-mode screens with an untrained demo model — so the 
 .\quickstart.ps1
 ```
 
+You need Python 3.11+ and Node.js 20.19+ or 22.12+ (the script tells you if the Node.js version does not fit).
+
 This installs backend dependencies, loads a bundled offline demo dataset (`data/demo/demo_prices.csv`, a handful of tickers including TSMC) into `storage.db`, computes technical scores offline, builds the frontend, and prints the startup command. Then start everything with a single command on a single port:
 
 ```bash
@@ -59,7 +61,7 @@ Want the full pipeline instead of the bundled demo data? See [docs/REPRODUCE.md]
 python scripts/reproduce_pipeline.py
 ```
 
-For day-to-day use there's also `daily_run.sh` / `daily_run.bat`, which syncs data, re-scores with whatever model you currently have, and updates the dashboard — no manual steps required.
+For day-to-day use there's also `daily_run.sh` / `daily_run.bat`, which syncs data, retrains the model on it, and re-scores every stock — no manual steps required. It stops at the first step that fails. (The "Sync Data" button in the web UI syncs and scores with the model you currently have, without retraining.)
 
 ## Under the hood
 

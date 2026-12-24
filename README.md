@@ -42,6 +42,8 @@
 .\quickstart.ps1
 ```
 
+需要 Python 3.11+ 與 Node.js 20.19+ 或 22.12+（Node.js 版本不符時，腳本會直接告訴你）。
+
 這會：安裝後端相依套件 → 把 demo 資料載入 `storage.db` 並離線算出技術分數 → **建置前端 UI** → 印出啟動指令。接著用**單一指令、單一網址**啟動：
 
 ```bash
@@ -93,15 +95,16 @@ sequenceDiagram
     participant S as Sync (Data)
     participant R as Recalc (Score & AI)
     participant D as Dashboard
-    participant T as Model Training (Ad-hoc)
+    participant T as Model Training
     
     U->>S: 每日自動更新
     S->>S: 下載最新歷史資料
-    S->>R: 更新最新指標與預測分數
+    S->>T: 重新訓練模型
+    T->>R: 更新最新指標與預測分數
     R->>D: 顯示最新排名與分析報告
     
-    Note over U,T: 定期/重大更新 (需手動執行)
-    U->>T: 更新訓練集與重新訓練
+    Note over U,T: 策略規則變更時 (手動執行)
+    U->>T: 重新訓練
     T->>T: 生成新版 model_sniper.pkl 與 Scorecard
     U->>T: 使用 manage_models.py 評估與切換版本
 ```
@@ -120,7 +123,7 @@ sequenceDiagram
 
 ### 1. 安裝環境
 
-確保您的電腦已安裝 Python 與 Node.js (建議 v18+)，然後執行：
+確保您的電腦已安裝 Python 3.11+ 與 Node.js 20.19+ 或 22.12+，然後執行：
 
 ```bash
 # 安裝後端核心依賴
@@ -149,7 +152,7 @@ python backend/main.py
 
 ### 3. 每日自動更新 (日常維運)
 
-直接執行自動化腳本，系統會執行「資料同步 -> 利用現有AI進行預測 -> 分數重算」流程：
+直接執行自動化腳本，系統會執行「資料同步 -> 重新訓練 AI 模型 -> 分數重算」流程，任一步失敗就停止：
 
 **Windows:**
 
@@ -157,8 +160,9 @@ python backend/main.py
 ./daily_run.bat
 ```
 
+**macOS / Linux:**
+
 ```bash
-chmod +x daily_run.sh
 ./daily_run.sh
 ```
 
@@ -167,7 +171,7 @@ chmod +x daily_run.sh
 > **第一次想要「真實 AI」（非 N/A）?** 一個指令搞定：`python scripts/setup_real_ai.py`
 > —— 它會用官方批次端點快速回補全市場歷史 → 訓練模型 → 重算分數。**誠實說明**：資料不足時會跳過訓練、AI 維持 N/A；模型在現有資料量下精確度仍偏低，`model_health` 會在 UI 誠實標示弱模型。
 
-當策略規則改變（例如修改 `config.py` 的目標與停損），或您希望模型吸收最新的幾個月的市場數據時，才需要手動執行：
+當策略規則改變（例如修改 `config.py` 的目標與停損），或您希望模型吸收最新的幾個月的市場數據時，可手動執行（每日自動更新腳本已包含這一步；網頁上的「Sync Data」則不會重新訓練）：
 
 ```bash
 python backend/train_ai.py
@@ -244,7 +248,7 @@ cd frontend/v4 && npm run dev   # → http://localhost:5173
 | **True Sniper Exit** | 回測引擎內建「真實狙擊手出場」邏輯：一旦股價在持有期間內觸及你設定的停利／停損（策略實驗室可調，預設 +15% / −5%），當天立即提早結算並鎖定報酬，真實反映紀律交易的勝率，而非強制抱到期滿。 |
 | **指標快取系統** | 將預計算的技術指標存儲於 `stock_indicators` 表，大幅提升掃描與回測速度。 |
 | **技術面摘要** | 自動用白話解讀技術指標（KD/RSI/量能等），非模型輸出。並加入全站 Global Tooltips 解釋各種金融專有名詞。 |
-| **Price Signal Chart** | 每張 SniperCard 內嵌 90 天收盤價折線圖，並以彩色訊號點標注 AI 偵測到的 Squeeze（⚡黃）、Golden Cross（✦藍）、Volume Spike（▲紫），讓朋友秒懂 AI 在追蹤什麼。 |
+| **Price Signal Chart** | 每張 SniperCard 內嵌 90 天收盤價折線圖，並以彩色訊號點標注 AI 偵測到的 Squeeze（⚡黃）、KD 偏多（✦藍）、Volume Spike（▲紫），讓朋友秒懂 AI 在追蹤什麼。 |
 | **AI Probability 動畫** | Score Breakdown 的 AI 勝率數字以 ease-out 動畫從 0 計數至實際值，~1 秒。 |
 | **一鍵腳本** | `daily_run.bat` 讓每日資料更新與訓練變得極其簡單。 |
 
@@ -270,7 +274,7 @@ cd frontend/v4 && npm run dev   # → http://localhost:5173
 
 ## 🧠 AI Brain & 協作規範 (AI Brain & Collaboration)
 
-本專案採用 **agentic-os v1.8.7** 治理框架，確保 AI 與人類開發者在高度一致的「工程憲法」（gates／evidence／spec-first）下協作。
+本專案採用 **agentic-os** 治理框架，確保 AI 與人類開發者在高度一致的「工程憲法」（gates／evidence／spec-first）下協作。
 
 ### 核心工作流
 
@@ -278,7 +282,7 @@ cd frontend/v4 && npm run dev   # → http://localhost:5173
 
 ### 憲法與品質
 
-AI 助手在執行任務時，必須嚴格遵守專案內嵌的工程憲法與 [測試協議](docs/TESTING_PROTOCOL.md)，以維持系統的穩定性與可解釋性。
+AI 助手在執行任務時，必須嚴格遵守專案內嵌的工程憲法與 [測試協議](.agentcortex/docs/TESTING_PROTOCOL.md)，以維持系統的穩定性與可解釋性。
 
 ## 📜 授權條款
 
