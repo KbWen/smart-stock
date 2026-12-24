@@ -5,7 +5,7 @@ from backend.repositories.score_repo import ScoreRepository
 from backend.repositories.stock_repo import StockRepository
 from core.ai import get_model_version
 from core.data import load_sparklines_from_db
-from core.utils import safe_float
+from core.utils import finite_or_none, safe_float
 
 
 class V4MetaService:
@@ -60,25 +60,31 @@ class V4MetaService:
             score = latest_scores.get(normalized_ticker, {})
             indicators = indicators_map.get(normalized_ticker, {})
 
-            macd = safe_float(indicators.get("macd", 0))
-            macd_signal = safe_float(indicators.get("macd_signal", 0))
-            rel_vol = safe_float(indicators.get("rel_vol", 1.0))
+            if score or indicators:
+                number = finite_or_none
+                macd, macd_signal = number(indicators.get("macd")), number(indicators.get("macd_signal"))
+                macd_diff = None if macd is None or macd_signal is None else macd - macd_signal
+                rsi, rel_vol = number(indicators.get("rsi")), number(indicators.get("rel_vol"))
+            else:
+                # Nothing at all is stored: the fixed reply of docs/specs/meta-service-tests.md AC3.
+                number = safe_float
+                macd_diff, rsi, rel_vol = 0.0, 50.0, 1.0
             ai_prob = score.get("ai_probability")  # keep None when prediction unavailable
 
             data[requested_ticker] = {
-                "total_score": safe_float(score.get("total_score", 0)),
-                "trend_score": safe_float(score.get("trend_score", 0)),
-                "momentum_score": safe_float(score.get("momentum_score", 0)),
-                "volatility_score": safe_float(score.get("volatility_score", 0)),
-                "last_price": safe_float(score.get("last_price", 0)),
-                "change_percent": safe_float(score.get("change_percent", 0)),
+                "total_score": number(score.get("total_score")),
+                "trend_score": number(score.get("trend_score")),
+                "momentum_score": number(score.get("momentum_score")),
+                "volatility_score": number(score.get("volatility_score")),
+                "last_price": number(score.get("last_price")),
+                "change_percent": number(score.get("change_percent")),
                 "ai_prob": ai_prob,
                 "signals": {
                     "squeeze": self._to_bool(indicators.get("is_squeeze")),
                     "golden_cross": self._to_bool(indicators.get("kd_cross_flag")),
-                    "volume_spike": bool(rel_vol > 1.5),
-                    "rsi": safe_float(indicators.get("rsi", 50)),
-                    "macd_diff": safe_float(macd - macd_signal),
+                    "volume_spike": rel_vol is not None and rel_vol > 1.5,
+                    "rsi": rsi,
+                    "macd_diff": macd_diff,
                     "rel_vol": rel_vol,
                 },
                 "updated_at": score.get("updated_at") or indicators.get("updated_at"),

@@ -1,7 +1,7 @@
 import concurrent.futures
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.backtest import run_time_machine
@@ -24,6 +24,9 @@ _RATE_COMPARE = "5/minute"
 
 _MAX_COMPARE_IDS = 4
 _COMPARE_TIMEOUT_SECONDS = 30
+
+# SQLite cannot bind a larger integer; without the limit such an id is a 500 instead of a 422.
+_MAX_ID = 2**63 - 1
 
 
 class StrategyParams(BaseModel):
@@ -90,11 +93,7 @@ def _require_xrw(request: Request) -> None:
 @router.get("/api/strategies")
 @limiter.limit(_RATE_STRATEGY)
 def list_strategies(request: Request):
-    try:
-        return strategy_repo.list_all()
-    except Exception as e:
-        logger.error("List strategies error: %s", e)
-        raise HTTPException(status_code=500, detail="Internal server error")
+    return strategy_repo.list_all()
 
 
 @router.post("/api/strategies")
@@ -106,16 +105,11 @@ def create_strategy(request: Request, body: StrategyIn):
         return strategy_repo.create(name=name, params=body.params.model_dump(), notes=body.notes)
     except StrategyNameConflictError:
         raise HTTPException(status_code=409, detail="A strategy with this name already exists")
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error("Create strategy error: %s", e)
-        raise HTTPException(status_code=500, detail="Internal server error")
 
 
 @router.put("/api/strategies/{id:int}")
 @limiter.limit(_RATE_STRATEGY)
-def update_strategy(request: Request, id: int, body: StrategyPatch):
+def update_strategy(request: Request, body: StrategyPatch, id: int = Path(..., le=_MAX_ID)):
     _require_xrw(request)
     try:
         existing = strategy_repo.get(id)
@@ -151,27 +145,16 @@ def update_strategy(request: Request, id: int, body: StrategyPatch):
         return updated
     except StrategyNameConflictError:
         raise HTTPException(status_code=409, detail="A strategy with this name already exists")
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error("Update strategy error: %s", e)
-        raise HTTPException(status_code=500, detail="Internal server error")
 
 
 @router.delete("/api/strategies/{id:int}")
 @limiter.limit(_RATE_STRATEGY)
-def delete_strategy(request: Request, id: int):
+def delete_strategy(request: Request, id: int = Path(..., le=_MAX_ID)):
     _require_xrw(request)
-    try:
-        ok = strategy_repo.delete(id)
-        if not ok:
-            raise HTTPException(status_code=404, detail="Strategy not found")
-        return {"ok": True}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error("Delete strategy error: %s", e)
-        raise HTTPException(status_code=500, detail="Internal server error")
+    ok = strategy_repo.delete(id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Strategy not found")
+    return {"ok": True}
 
 
 def _parse_compare_ids(raw_ids: str) -> list[int]:
@@ -183,9 +166,10 @@ def _parse_compare_ids(raw_ids: str) -> list[int]:
 
     ids: list[int] = []
     for token in tokens:
-        # isdigit() rejects negatives and non-numerics (ids are positive PKs).
-        if not token.isdigit():
-            raise HTTPException(status_code=422, detail=f"Invalid strategy id: {token!r}")
+        # isdigit() rejects negatives and non-numerics (ids are positive PKs), but accepts digits such
+        # as "²" that int() does not. The length check keeps int() away from a very long token.
+        if not (token.isascii() and token.isdigit() and len(token) <= 19 and int(token) <= _MAX_ID):
+            raise HTTPException(status_code=422, detail=f"Invalid strategy id: {token[:32]!r}")
         ids.append(int(token))
 
     if len(ids) > _MAX_COMPARE_IDS:
@@ -234,12 +218,22 @@ def compare_strategies(request: Request, ids: str = Query(..., min_length=1)):
     try:
         futures = {executor.submit(_run_one, s["params"]): s for s in strategies}
         for future, strategy in futures.items():
+            slot = {"id": strategy["id"], "name": strategy["name"]}
             try:
                 outcome = future.result(timeout=_COMPARE_TIMEOUT_SECONDS)
+                if isinstance(outcome, dict) and outcome.get("error"):
+                    # Written for the reader by run_time_machine, unlike the text of an exception.
+                    results.append({
+                        **slot,
+                        "summary": None,
+                        "error": outcome["error"],
+                        "error_code": outcome.get("error_code"),
+                        "simulated_date": outcome.get("simulated_date"),
+                    })
+                    continue
                 summary = outcome.get("summary") if isinstance(outcome, dict) else None
                 results.append({
-                    "id": strategy["id"],
-                    "name": strategy["name"],
+                    **slot,
                     "summary": summary,
                     # Top-level on the backtest result, so it was being dropped here -- and
                     # Strategy Lab could not tell the user its numbers are in-sample.
@@ -253,13 +247,11 @@ def compare_strategies(request: Request, ids: str = Query(..., min_length=1)):
             except Exception as e:
                 logger.error("Compare backtest failed for strategy %s: %s", strategy["id"], e)
                 results.append({
-                    "id": strategy["id"],
-                    "name": strategy["name"],
+                    **slot,
+                    "summary": None,
                     "error": "backtest failed for this strategy",
+                    "error_code": None,
                 })
-    except Exception as e:
-        logger.error("Compare strategies error: %s", e)
-        raise HTTPException(status_code=500, detail="Internal server error")
     finally:
         # Drop not-yet-started tasks rather than block on them at exit (a per-id
         # timeout can't kill a hung worker thread, but pending tasks are cancelled).

@@ -14,6 +14,9 @@ _RATE_CANDIDATES = "60/minute"
 _RATE_META = "30/minute"
 _RATE_BACKTEST = "20/minute"
 
+# "latest" is no filter; the other two are stored for scores without a dated model.
+_VERSIONS_WITHOUT_DATE = {"latest", "unknown", "legacy"}
+
 from backend.backtest import run_time_machine
 from backend.repositories.indicator_repo import IndicatorRepository
 from backend.repositories.score_repo import ScoreRepository
@@ -27,6 +30,7 @@ from backend.services.v4_stock_detail_service import V4StockDetailService
 from backend.services.legacy_service import LegacyStockDetailService, SmartScanService, HealthService
 from core import config
 from core.ai import get_model_version, predict_prob
+from core.ai.common import validate_version_string
 from core.alerts import check_smart_conditions
 from core.analysis import generate_analysis_report
 from core.data import standardize_ticker
@@ -60,7 +64,7 @@ v4_meta_service = V4MetaService(
     stock_repo=stock_repo,
 )
 legacy_stock_detail_service = LegacyStockDetailService(score_repo=score_repo, stock_repo=stock_repo)
-smart_scan_service = SmartScanService(score_repo=score_repo, stock_repo=stock_repo, indicator_repo=indicator_repo)
+smart_scan_service = SmartScanService(score_repo=score_repo, stock_repo=stock_repo)
 health_service = HealthService(system_repo=system_repo)
 
 
@@ -134,9 +138,12 @@ def get_stock_detail(ticker: str):
 
 
 @router.get("/api/stock/{ticker}/verify")
-def verify_stock_detail(ticker: str, refresh_db: bool = False):
+def verify_stock_detail(request: Request, ticker: str, refresh_db: bool = False):
     if not _TICKER_RE.match(ticker.upper()):
         raise HTTPException(status_code=422, detail=f"Invalid ticker format: {ticker!r}")
+    # This GET writes to the database, so it needs the same guard as the POST endpoints.
+    if refresh_db and request.headers.get("X-Requested-With") != "XMLHttpRequest":
+        raise HTTPException(status_code=403, detail="Missing X-Requested-With header")
     return legacy_stock_detail_service.verify_stock_detail(ticker=ticker, refresh_db=refresh_db)
 
 
@@ -153,21 +160,17 @@ def run_backtest_simulation(
     stop_loss: float = Query(0.05, ge=0.01, le=0.50),
     holding_days: int = Query(20, ge=1, le=90),
 ):
-    try:
-        return run_time_machine(
-            days_ago=days,
-            limit=100,
-            version=version,
-            commission_rate=commission_rate,
-            tax_rate=tax_rate,
-            slippage_rate=slippage_rate,
-            target_gain=target_gain,
-            stop_loss=stop_loss,
-            holding_days=holding_days,
-        )
-    except Exception as e:
-        logger.error("Backtest API Error: %s", e)
-        raise HTTPException(status_code=500, detail="Internal server error")
+    return run_time_machine(
+        days_ago=days,
+        limit=100,
+        version=version,
+        commission_rate=commission_rate,
+        tax_rate=tax_rate,
+        slippage_rate=slippage_rate,
+        target_gain=target_gain,
+        stop_loss=stop_loss,
+        holding_days=holding_days,
+    )
 
 
 @router.post("/api/smart_scan")
@@ -188,15 +191,12 @@ def health_check():
 @router.get("/api/v4/sniper/candidates")
 @limiter.limit(_RATE_CANDIDATES)
 def get_v4_candidates(request: Request, limit: int = Query(50, ge=1, le=500), sort: str = "score", version: Optional[str] = None):
-    try:
-        if sort not in {"score", "ai"}:
-            raise HTTPException(status_code=422, detail="sort must be one of: score, ai")
-        return v4_candidates_service.get_candidates(limit=limit, sort=sort, version=version)
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error("API ERROR: %s", e)
-        raise HTTPException(status_code=500, detail="Internal server error")
+    if sort not in {"score", "ai"}:
+        raise HTTPException(status_code=422, detail="sort must be one of: score, ai")
+    # Every distinct version gets a cache entry, so only versions that can exist are let through.
+    if version and version not in _VERSIONS_WITHOUT_DATE and not validate_version_string(version):
+        raise HTTPException(status_code=422, detail="version must look like v4.20260319_0800, or be latest")
+    return v4_candidates_service.get_candidates(limit=limit, sort=sort, version=version)
 
 
 @router.get("/api/v4/stock/{ticker}/sparkline")

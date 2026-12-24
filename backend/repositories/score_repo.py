@@ -8,9 +8,14 @@ from core.data import (
 )
 
 
+def requested_version(version: Optional[str]) -> Optional[str]:
+    """The version to filter by. "latest" and an empty one are no version: no row is stored under them."""
+    return None if not version or version == "latest" else version
+
+
 class ScoreRepository:
     def get_top_scores(self, limit: int, sort_by: str, version: Optional[str] = None) -> list[dict[str, Any]]:
-        return get_top_scores_from_db(limit=limit, sort_by=sort_by, version=version)
+        return get_top_scores_from_db(limit=limit, sort_by=sort_by, version=requested_version(version))
 
     def get_latest_score(self, ticker: str, model_version: Optional[str] = None) -> Optional[dict[str, Any]]:
         return get_latest_score_for_ticker(ticker, model_version=model_version)
