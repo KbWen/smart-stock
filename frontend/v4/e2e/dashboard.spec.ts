@@ -101,3 +101,19 @@ test('an idle dashboard asks for the sync status once', async ({ page }) => {
     expect(calls).toBeGreaterThanOrEqual(1)
     expect(calls).toBeLessThanOrEqual(2)
 })
+
+test('a candidate row has room for name, signal tag and sparkline', async ({ page }) => {
+    const sparkline = [100, 104, 99, 108].map((close, i) => ({ date: `2026-01-0${i + 5}`, close }))
+    await page.route('**/api/v4/sniper/candidates?limit=50', (route) => route.fulfill({
+        json: [{ ticker: '2330', name: '台積電', price: 1000, change_percent: 1.2, rise_score: 81, ai_prob: null }],
+    }))
+    await page.route('**/api/v4/meta?*', (route) => route.fulfill({
+        json: { data: { '2330': { signals: { squeeze: true, golden_cross: true, volume_spike: true }, sparkline } } },
+    }))
+    await page.goto('/')
+    const cell = page.getByText('台積電').first().locator('..')
+    await expect(cell.getByText('低波壓縮')).toBeVisible()
+    await expect(cell.locator('svg')).toBeVisible()
+    const [cellBox, rowBox] = [await cell.boundingBox(), await cell.locator('..').boundingBox()]
+    expect(cellBox!.height).toBeLessThanOrEqual(rowBox!.height)
+})

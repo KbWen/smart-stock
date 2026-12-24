@@ -21,7 +21,8 @@ const COLUMN_LABELS: Record<SortKey, string> = {
     ai_prob: 'AI 機率',
 }
 
-const ROW_HEIGHT = 92
+// Fits a full row: ticker, name, signal tag and sparkline (104 px), and the border.
+const ROW_HEIGHT = 105
 const OVERSCAN_COUNT = 4
 
 const CandidateTable: React.FC<CandidateTableProps> = ({
