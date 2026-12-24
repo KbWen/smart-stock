@@ -41,7 +41,8 @@ def client(monkeypatch, tmp_path):
 def _store_prices(ticker, rows=320, seed=1):
     rng = np.random.default_rng(seed)
     close = 100 + np.cumsum(rng.normal(0.1, 1.0, rows))
-    days = pd.bdate_range("2025-01-02", periods=rows).strftime("%Y-%m-%d")
+    # Up to today: prices are loaded for a number of days back from now.
+    days = pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=rows).strftime("%Y-%m-%d")
     conn = cdata.get_db_connection()
     conn.executemany(
         "INSERT INTO stock_history (ticker, date, open, high, low, close, volume) VALUES (?,?,?,?,?,?,?)",
@@ -112,6 +113,17 @@ def test_candidates_recompute_scores_of_an_old_formula(client):
     assert row["rise_score"] == round(float(computed["total_score_v2"]), 1) != 1.0
     assert row["rsi_14"] == round(float(computed["rsi"]), 1)
     assert row["signals"]["volume_spike"] is bool(computed["rel_vol"] > 1.5)
+
+
+def test_recomputed_candidates_ask_for_the_model_that_was_named(client, monkeypatch):
+    import backend.services.v4_candidates_service as candidates_service
+
+    _store_prices("2330")
+    _store_score("2330", version="legacy")
+    asked = []
+    monkeypatch.setattr(candidates_service, "predict_prob", lambda df, version=None: asked.append(version))
+    assert client.get(CANDIDATES, params={"version": "legacy"}).json()[0]["ai_prob"] is None
+    assert asked == ["legacy"]
 
 
 @pytest.mark.parametrize("version", ["", "latest"])

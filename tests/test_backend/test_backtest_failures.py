@@ -11,7 +11,8 @@ import core.config
 from backend import backtest
 from core import data as cdata
 
-DAYS = pd.bdate_range("2024-01-02", periods=400)
+# Up to today: prices are loaded for a number of days back from now.
+DAYS = pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=400)
 
 
 @pytest.fixture
