@@ -9,30 +9,24 @@ import {
     XAxis,
     YAxis,
 } from 'recharts'
-import { useCachedApi } from '../../hooks/useCachedApi'
-
-interface HistoryPoint {
-    date: string
-    close: number
-    is_squeeze: boolean
-    golden_cross: boolean
-    volume_spike: boolean
-}
+import type { StockHistory } from '../../hooks/useStockHistory'
+import type { ApiError } from '../../lib/apiClient'
+import { describeRequestError } from '../../lib/apiClient'
+import { SIGNAL_LABELS } from '../../lib/verdict'
 
 interface PriceSignalChartProps {
     ticker: string | null
+    history: StockHistory
 }
 
-const EMPTY_HISTORY: HistoryPoint[] = []
+const LEGEND = [
+    { key: 'squeeze', mark: '⚡', cls: 'text-yellow-400' },
+    { key: 'golden_cross', mark: '✦', cls: 'text-blue-400' },
+    { key: 'volume_spike', mark: '▲', cls: 'text-purple-400' },
+] as const
 
-const PriceSignalChart: React.FC<PriceSignalChartProps> = ({ ticker }) => {
-    const endpoint = ticker ? `/api/v4/stock/${ticker}/history` : ''
-
-    const { data, loading, isPlaceholder, error } = useCachedApi<HistoryPoint[]>(endpoint, {
-        fallbackData: EMPTY_HISTORY,
-        ttlMs: 60_000,
-        enabled: Boolean(ticker),
-    })
+const PriceSignalChart: React.FC<PriceSignalChartProps> = ({ ticker, history }) => {
+    const { data, loading, isPlaceholder, error, refetch } = history
 
     if (!ticker) return null
 
@@ -43,8 +37,27 @@ const PriceSignalChart: React.FC<PriceSignalChartProps> = ({ ticker }) => {
         )
     }
 
-    // First fetch failed (backend down / 404) — isPlaceholder stays true on error
-    if (!data || data.length === 0 || (error && isPlaceholder)) {
+    const retry = (
+        <button
+            type="button"
+            onClick={() => void refetch()}
+            className="rounded border border-red-500/30 px-2 py-1 text-red-300 transition-colors hover:bg-red-500/10"
+        >
+            重試
+        </button>
+    )
+
+    // A 404 is the server's answer for "no stored prices"; anything else is a failure, not an absence.
+    if (error && isPlaceholder && (error as ApiError).status !== 404) {
+        return (
+            <div role="alert" className="flex h-[220px] flex-col items-center justify-center gap-3 rounded-lg border border-red-500/30 bg-red-900/20 px-4 text-center text-xs text-red-300">
+                <span>歷史走勢載入失敗。{describeRequestError(error)}</span>
+                {retry}
+            </div>
+        )
+    }
+
+    if (!data || data.length === 0 || isPlaceholder) {
         return (
             <div className="flex h-[220px] items-center justify-center rounded-lg border border-dark-border bg-dark-bg/30 text-xs text-dark-muted">
                 目前無歷史資料
@@ -63,16 +76,24 @@ const PriceSignalChart: React.FC<PriceSignalChartProps> = ({ ticker }) => {
 
     return (
         <div>
-            <div className="mb-2 flex items-center justify-between">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                 <span className="text-[10px] uppercase tracking-wider font-bold text-dark-muted">
-                    Price History (90d)
+                    收盤走勢（近 {data.length} 個交易日）
                 </span>
-                <div className="flex gap-3 text-[9px] font-bold uppercase tracking-wider">
-                    <span className="text-yellow-400">⚡ Squeeze</span>
-                    <span className="text-blue-400">✦ Golden Cross</span>
-                    <span className="text-purple-400">▲ Vol Spike</span>
+                <div className="flex gap-3 text-[10px] font-bold tracking-wider">
+                    {LEGEND.map(({ key, mark, cls }) => (
+                        <span key={key} className={cls} title={SIGNAL_LABELS[key].plain}>
+                            {mark} {SIGNAL_LABELS[key].label}
+                        </span>
+                    ))}
                 </div>
             </div>
+            {error && (
+                <div role="alert" className="mb-2 flex items-center justify-between gap-2 text-[11px] text-red-300">
+                    <span>走勢重新載入失敗，圖上是先前的資料。</span>
+                    {retry}
+                </div>
+            )}
             <div className="h-[200px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
                     <ComposedChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
@@ -93,7 +114,7 @@ const PriceSignalChart: React.FC<PriceSignalChartProps> = ({ ticker }) => {
                         />
                         <RechartsTooltip
                             contentStyle={{ backgroundColor: '#111', border: '1px solid #333', borderRadius: '6px', fontSize: 11 }}
-                            formatter={(value: number | string | undefined) => [Number(value ?? 0).toFixed(2), 'Close']}
+                            formatter={(value: number | string | undefined) => [Number(value ?? 0).toFixed(2), '收盤價']}
                             labelStyle={{ color: '#888' }}
                         />
                         <Line

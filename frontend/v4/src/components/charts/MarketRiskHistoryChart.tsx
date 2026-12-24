@@ -14,7 +14,7 @@ interface MarketHistory {
     timestamp: string
     bull_ratio: number
     market_temp: number
-    ai_sentiment: number
+    ai_sentiment: number | null
 }
 
 interface MarketRiskHistoryChartProps {

@@ -3,7 +3,8 @@ import type { StockCandidate } from '../../hooks/useDashboardData'
 import { useSparkline } from '../../hooks/useSparkline'
 import SparklineChart from '../charts/SparklineChart'
 import Tooltip from '../Tooltip'
-import { SIGNAL_LABELS } from '../../lib/verdict'
+import { UNKNOWN, formatNumber } from '../../lib/format'
+import { firedSignals } from '../../lib/verdict'
 
 interface CandidateRowProps {
     stock: StockCandidate
@@ -13,24 +14,18 @@ interface CandidateRowProps {
 }
 
 const CandidateRow: React.FC<CandidateRowProps> = ({ stock, isSelected, onSelect, rowHeight }) => {
-    const { data: fallbackData } = useSparkline(stock.sparkline ? null : stock.ticker)
-    const sparklineData = stock.sparkline ?? fallbackData
+    // Bulk meta sends an empty list when it has no line; that is no line either.
+    const ownSparkline = stock.sparkline?.length ? stock.sparkline : null
+    const { data: fallbackData } = useSparkline(ownSparkline ? null : stock.ticker)
+    const sparklineData = ownSparkline ?? fallbackData
 
-    const getChangeColor = (change?: number) => {
-        if (change === undefined || change === 0) return 'text-dark-muted'
+    const getChangeColor = (change?: number | null) => {
+        if (change == null || change === 0) return 'text-dark-muted'
         return change > 0 ? 'text-red-500' : 'text-sniper-green'
     }
 
-    const v4Signals: string[] = []
-    if (stock.v4_signals) {
-        if (stock.v4_signals.squeeze) v4Signals.push(SIGNAL_LABELS.squeeze.label)
-        if (stock.v4_signals.golden_cross) v4Signals.push(SIGNAL_LABELS.golden_cross.label)
-        if (stock.v4_signals.volume_spike) v4Signals.push(SIGNAL_LABELS.volume_spike.label)
-    }
-    // Combine and unique
-    const allSignals = Array.from(new Set([...(stock.signals ?? []), ...v4Signals]))
-    const visibleSignals = allSignals.slice(0, 1)
-    const hiddenSignalCount = Math.max(allSignals.length - visibleSignals.length, 0)
+    // Meta and the candidate list describe the same flags; meta is the later answer.
+    const [visibleSignal, ...hiddenSignals] = firedSignals(stock.v4_signals ?? stock.signals)
 
     return (
         <div
@@ -52,21 +47,21 @@ const CandidateRow: React.FC<CandidateRowProps> = ({ stock, isSelected, onSelect
         >
             <div className="min-w-0 py-1.5">
                 <span className="block truncate font-medium text-white">{stock.ticker}</span>
-                <span className="block truncate text-xs text-dark-muted" title={stock.name}>{stock.name}</span>
-                {visibleSignals.length > 0 && (
+                <span className="block truncate text-xs text-dark-muted" title={stock.name ?? undefined}>{stock.name}</span>
+                {visibleSignal && (
                     <div className="mt-0.5 flex items-center gap-1 overflow-hidden">
-                        {visibleSignals.map((sig: string) => (
+                        <span
+                            className="truncate rounded-sm border border-sniper-gold/20 bg-sniper-gold/10 px-1 py-0.5 text-[10px] font-semibold text-sniper-gold"
+                            title={visibleSignal.plain}
+                        >
+                            {visibleSignal.label}
+                        </span>
+                        {hiddenSignals.length > 0 && (
                             <span
-                                key={sig}
-                                className="truncate rounded-sm border border-sniper-gold/20 bg-sniper-gold/10 px-1 py-0.5 text-[10px] font-semibold text-sniper-gold"
-                                title={sig}
+                                className="rounded-sm border border-dark-border px-1 py-0.5 text-[10px] text-dark-muted"
+                                title={`另有：${hiddenSignals.map((s) => s.label).join('、')}`}
                             >
-                                {sig}
-                            </span>
-                        ))}
-                        {hiddenSignalCount > 0 && (
-                            <span className="rounded-sm border border-dark-border px-1 py-0.5 text-[10px] text-dark-muted" title={`另外 ${hiddenSignalCount} 個訊號`}>
-                                +{hiddenSignalCount}
+                                +{hiddenSignals.length}
                             </span>
                         )}
                     </div>
@@ -76,21 +71,21 @@ const CandidateRow: React.FC<CandidateRowProps> = ({ stock, isSelected, onSelect
                 </div>
             </div>
             <div className="whitespace-nowrap font-mono text-dark-text">
-                {(stock.price ?? 0).toFixed(2)}
+                {formatNumber(stock.price, 2)}
             </div>
             <div className={`whitespace-nowrap font-medium ${getChangeColor(stock.change_percent)}`}>
                 {stock.change_percent != null
                     ? `${stock.change_percent > 0 ? '+' : ''}${stock.change_percent.toFixed(2)}%`
-                    : '-'}
+                    : UNKNOWN}
             </div>
             <div>
                 <span className={`font-bold ${(stock.rise_score ?? 0) >= 80 ? 'text-sniper-green' : 'text-white'}`}>
-                    {(stock.rise_score ?? 0).toFixed(1)}
+                    {formatNumber(stock.rise_score)}
                 </span>
             </div>
             <div>
                 {stock.ai_prob == null ? (
-                    <Tooltip content="尚未訓練模型">
+                    <Tooltip content="沒有 AI 機率：模型尚未訓練，或這檔股票的歷史資料不足。">
                         <span className="font-bold text-dark-muted cursor-help">N/A</span>
                     </Tooltip>
                 ) : (

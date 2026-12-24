@@ -48,4 +48,26 @@ describe('SparklineChart', () => {
         const strokePath = Array.from(paths).find(p => p.getAttribute('stroke') === '#ef4444')
         expect(strokePath).toBeTruthy()
     })
+
+    it('is grey when the change is unknown (null), neither up nor down', () => {
+        const { container } = render(<SparklineChart data={makeData(5)} changePercent={null} />)
+        const strokes = Array.from(container.querySelectorAll('path')).map((p) => p.getAttribute('stroke'))
+        expect(strokes).toContain('#6b7280')
+        expect(strokes).not.toContain('#ef4444')
+    })
+
+    it('gives every line its own gradient, stable over renders', () => {
+        const ids = (root: HTMLElement) => Array.from(root.querySelectorAll('linearGradient')).map((g) => g.id)
+        const two = (
+            <>
+                <SparklineChart data={makeData(5)} changePercent={1} />
+                <SparklineChart data={makeData(6)} changePercent={1} />
+            </>
+        )
+        const { container, rerender } = render(two)
+        const first = ids(container)
+        expect(new Set(first).size).toBe(2)
+        rerender(two)
+        expect(ids(container)).toEqual(first)
+    })
 })

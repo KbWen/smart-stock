@@ -4,8 +4,10 @@
  * signal labels shared across dashboard components.
  *
  * Honesty invariant (adversarially reviewed):
- *   - status === 'unavailable' ⇒ suppress the directive grade (資料不足) —
- *     no model has ever run, so there is nothing to grade.
+ *   - status === 'unavailable' ⇒ suppress the directive grade (AI 尚未訓練) —
+ *     there is no model to grade with, and that is not the stock's fault. A loaded model
+ *     without recorded metrics (reason 'no_metrics') is AI 未經評估 instead.
+ *   - no probability from a working model ⇒ 資料不足 — the stock's side is missing.
  *   - status === 'degraded'    ⇒ SHOW the grade + a qualifier caption —
  *     never hide a true number just because the model is weak.
  *   - status === 'ok' (or unset) ⇒ grade, no caption.
@@ -13,13 +15,30 @@
  * Wording below is PROVISIONAL — copy will be tuned on review.
  */
 
-export const SIGNAL_LABELS: Record<
-    'squeeze' | 'golden_cross' | 'volume_spike',
-    { label: string; plain: string }
-> = {
-    golden_cross: { label: 'KD 黃金交叉', plain: '短線 KD 指標向上交叉，偏多訊號。' },
-    volume_spike: { label: '爆量', plain: '成交量明顯放大（>1.5×），資金開始關注。' },
+export interface SignalFlags {
+    squeeze: boolean
+    golden_cross: boolean
+    volume_spike: boolean
+}
+
+// `golden_cross` is only the API's name: the flag is true on every day with K above D and K below
+// 80, not on the day of a crossing (docs/specs/data-freshness-and-failures.md rule 15).
+export const SIGNAL_LABELS: Record<keyof SignalFlags, { label: string; plain: string }> = {
     squeeze: { label: '低波壓縮', plain: '波動收斂，常醞釀較大行情（方向未定）。' },
+    golden_cross: {
+        label: 'KD 偏多',
+        plain: 'KD 的 K 值在 D 值之上，且 K 低於 80。這是可以持續很多天的狀態，不代表當天剛發生交叉。',
+    },
+    volume_spike: { label: '爆量', plain: '成交量明顯放大（>1.5×），資金開始關注。' },
+}
+
+/** The signals that are on, in one order for all views. */
+export function firedSignals(
+    signals: Partial<SignalFlags> | null | undefined,
+): { key: keyof SignalFlags; label: string; plain: string }[] {
+    return (Object.keys(SIGNAL_LABELS) as (keyof SignalFlags)[])
+        .filter((key) => signals?.[key] === true)
+        .map((key) => ({ key, ...SIGNAL_LABELS[key] }))
 }
 
 export type ModelHealthStatus = 'unavailable' | 'degraded' | 'ok'
@@ -33,10 +52,13 @@ export interface Grade {
 export function deriveGrade(
     aiProbability: number | null,
     status?: ModelHealthStatus,
+    reason?: string | null,
 ): Grade | null {
-    if (aiProbability == null || status === 'unavailable') {
-        return { text: '資料不足', color: 'bg-dark-border text-dark-muted border-dark-border' }
+    const muted = 'bg-dark-border text-dark-muted border-dark-border'
+    if (status === 'unavailable') {
+        return { text: reason === 'no_metrics' ? 'AI 未經評估' : 'AI 尚未訓練', color: muted }
     }
+    if (aiProbability == null) return { text: '資料不足', color: muted }
 
     let grade: Grade
     if (aiProbability >= 70) {

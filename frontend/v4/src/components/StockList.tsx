@@ -15,10 +15,10 @@ interface BulkMetaSignals {
 }
 
 interface BulkMetaItem {
-    signals?: BulkMetaSignals
-    trend_score?: number
-    momentum_score?: number
-    volatility_score?: number
+    signals?: BulkMetaSignals | null
+    trend_score?: number | null
+    momentum_score?: number | null
+    volatility_score?: number | null
     sparkline?: { date: string; close: number }[]
 }
 
@@ -26,30 +26,9 @@ interface BulkMetaResponse {
     data: Record<string, BulkMetaItem>
 }
 
-const buildSignalTags = (signals?: BulkMetaSignals): string[] => {
-    if (!signals) {
-        return []
-    }
-    const tags: string[] = []
-    if (signals.squeeze) tags.push('Squeeze')
-    if (signals.golden_cross) tags.push('Golden Cross')
-    if (signals.volume_spike) tags.push('Volume Spike')
-    return tags
-}
-
-const sameSignalArray = (left?: string[], right?: string[]): boolean => {
-    const leftArr = left ?? []
-    const rightArr = right ?? []
-    if (leftArr.length !== rightArr.length) return false
-    for (let i = 0; i < leftArr.length; i += 1) {
-        if (leftArr[i] !== rightArr[i]) return false
-    }
-    return true
-}
-
 const sameV4Signals = (
     left?: StockCandidate['v4_signals'],
-    right?: BulkMetaSignals,
+    right?: BulkMetaSignals | null,
 ): boolean => {
     if (!left && !right) return true
     if (!left || !right) return false
@@ -83,10 +62,9 @@ const StockList: React.FC<StockListProps> = ({ onSelect, selectedTicker }) => {
         }
     )
 
-    const metaByTicker = bulkMeta?.data ?? {}
-
     // 3. Merge meta into stocks
     const enrichedStocks = useMemo(() => {
+        const metaByTicker = bulkMeta?.data ?? {}
         const baseStocks = rawStocks ?? []
         if (isListPlaceholder || Object.keys(metaByTicker).length === 0) {
             return baseStocks
@@ -99,11 +77,8 @@ const StockList: React.FC<StockListProps> = ({ onSelect, selectedTicker }) => {
                 return stock
             }
 
-            const mappedSignals = buildSignalTags(meta.signals)
-            const nextSignals = mappedSignals.length > 0 ? mappedSignals : stock.signals
             const unchanged =
                 sameV4Signals(stock.v4_signals, meta.signals) &&
-                sameSignalArray(stock.signals, nextSignals) &&
                 stock.trend === meta.trend_score &&
                 stock.momentum === meta.momentum_score &&
                 stock.volatility === meta.volatility_score &&
@@ -116,8 +91,7 @@ const StockList: React.FC<StockListProps> = ({ onSelect, selectedTicker }) => {
             hasChanges = true
             return {
                 ...stock,
-                v4_signals: meta.signals as StockCandidate['v4_signals'],
-                signals: nextSignals,
+                v4_signals: (meta.signals ?? undefined) as StockCandidate['v4_signals'],
                 trend: meta.trend_score,
                 momentum: meta.momentum_score,
                 volatility: meta.volatility_score,
@@ -125,7 +99,7 @@ const StockList: React.FC<StockListProps> = ({ onSelect, selectedTicker }) => {
             }
         })
         return hasChanges ? next : baseStocks
-    }, [rawStocks, metaByTicker, isListPlaceholder])
+    }, [rawStocks, bulkMeta, isListPlaceholder])
 
     useEffect(() => {
         if (!isListPlaceholder && enrichedStocks.length > 0 && !selectedTicker) {
@@ -136,7 +110,7 @@ const StockList: React.FC<StockListProps> = ({ onSelect, selectedTicker }) => {
     const loading = loadingCandidates || loadingMeta
 
     if (loading && isListPlaceholder) {
-        return <div className="p-6 text-center text-dark-muted animate-pulse">正在掃描 AI 模型…</div>
+        return <div className="p-6 text-center text-dark-muted animate-pulse">正在載入候選清單…</div>
     }
 
     if (candidatesError && enrichedStocks.length === 0) {
@@ -148,11 +122,18 @@ const StockList: React.FC<StockListProps> = ({ onSelect, selectedTicker }) => {
     }
 
     return (
-        <CandidateTable
-            stocks={enrichedStocks}
-            selectedTicker={selectedTicker}
-            onSelect={onSelect}
-        />
+        <>
+            {candidatesError && (
+                <div role="alert" className="bg-red-900/20 px-4 py-2 text-xs text-red-300">
+                    候選清單重新載入失敗，畫面上是先前的資料。
+                </div>
+            )}
+            <CandidateTable
+                stocks={enrichedStocks}
+                selectedTicker={selectedTicker}
+                onSelect={onSelect}
+            />
+        </>
     )
 }
 

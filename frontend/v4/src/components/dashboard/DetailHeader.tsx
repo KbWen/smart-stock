@@ -1,15 +1,19 @@
 import React from 'react'
+import { formatDate, formatDateTime, formatNumber } from '../../lib/format'
 
 interface DetailHeaderProps {
     ticker: string
-    name: string
-    price: number
+    name: string | null
+    price: number | null
     recommendation: {
         text: string
         color: string
         caption?: string
     } | null
-    updatedAt?: string
+    /** Date of the stock's last stored daily bar. */
+    priceDate?: string | null
+    /** When the scores were computed; says nothing about how old the prices are. */
+    calculatedAt?: string | null
 }
 
 const DetailHeader: React.FC<DetailHeaderProps> = ({
@@ -17,7 +21,8 @@ const DetailHeader: React.FC<DetailHeaderProps> = ({
     name,
     price,
     recommendation,
-    updatedAt
+    priceDate,
+    calculatedAt
 }) => {
     return (
         <div className="mb-6 flex items-start justify-between border-b border-dark-border pb-4">
@@ -26,14 +31,15 @@ const DetailHeader: React.FC<DetailHeaderProps> = ({
                 <p className="text-sm text-dark-muted">{name}</p>
             </div>
             <div className="flex flex-col items-end">
-                <div className="text-2xl font-bold font-mono text-white">{(price ?? 0).toFixed(2)}</div>
+                <div className="text-2xl font-bold font-mono text-white">{formatNumber(price, 2)}</div>
                 <div className={`mt-1 rounded-full border px-3 py-1 text-xs font-bold ${recommendation?.color || ''}`}>
                     {recommendation?.text || '未知'}
                 </div>
                 {recommendation?.caption && (
                     <div className="mt-1 text-[10px] text-dark-muted">{recommendation.caption}</div>
                 )}
-                <div className="mt-2 text-xs text-dark-muted whitespace-nowrap">DB 更新: {updatedAt || '未知'}</div>
+                <div className="mt-2 text-xs text-dark-muted whitespace-nowrap">股價日期 {formatDate(priceDate)}</div>
+                <div className="text-xs text-dark-muted whitespace-nowrap">分數計算於 {formatDateTime(calculatedAt)}</div>
             </div>
         </div>
     )

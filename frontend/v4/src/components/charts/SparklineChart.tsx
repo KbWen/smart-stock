@@ -1,13 +1,15 @@
-import React, { memo } from 'react'
+import React, { memo, useId } from 'react'
 import type { SparklinePoint } from '../../hooks/useSparkline'
 
 interface SparklineChartProps {
     data: SparklinePoint[]
-    changePercent?: number
+    /** null = unknown, drawn in grey: neither up nor down. */
+    changePercent?: number | null
 }
 
 // Taiwan market: red = up/gain, green = down/loss
 const SparklineChart: React.FC<SparklineChartProps> = ({ data, changePercent }) => {
+    const gradientId = `sparkline-gradient-${useId()}`
     if (!data || !Array.isArray(data) || data.length < 2) {
         return <div className="h-6 w-full rounded bg-dark-border/30" />
     }
@@ -18,8 +20,7 @@ const SparklineChart: React.FC<SparklineChartProps> = ({ data, changePercent }) 
     const range = max - min === 0 ? 1 : max - min
 
     const isPositive = (changePercent ?? 0) >= 0
-    const color = isPositive ? '#ef4444' : '#22c55e'
-    const gradientId = `sparkline-gradient-${isPositive ? 'up' : 'down'}-${Math.random().toString(36).substr(2, 9)}`
+    const color = changePercent === null ? '#6b7280' : isPositive ? '#ef4444' : '#22c55e'
 
     // Map points to SVG coordinates (width=100, height=24)
     // Height: padding top=2, padding bottom=2. Range height = 20.

@@ -46,8 +46,10 @@ const CandidateTable: React.FC<CandidateTableProps> = ({
     const sortedStocks = useMemo(() => {
         const sortable = [...stocks]
         sortable.sort((a, b) => {
-            const aVal = a[sortConfig.key] ?? 0
-            const bVal = b[sortConfig.key] ?? 0
+            const aVal = a[sortConfig.key]
+            const bVal = b[sortConfig.key]
+            // Unknown is not 0: it goes last whichever way the list is sorted.
+            if (aVal == null || bVal == null) return Number(aVal == null) - Number(bVal == null)
             if (aVal < bVal) return sortConfig.dir === 'asc' ? -1 : 1
             if (aVal > bVal) return sortConfig.dir === 'asc' ? 1 : -1
             return 0
