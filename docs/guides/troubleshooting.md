@@ -95,8 +95,10 @@ identity.
 curl -X POST http://localhost:8000/api/smart_scan \
   -H "Content-Type: application/json" \
   -H "X-Requested-With: XMLHttpRequest" \
-  -d '["criteria1"]'
+  -d '["high_ai"]'
 ```
+
+The names it accepts are in [`docs/API_CONTRACT.md`](../API_CONTRACT.md); any other name is a 422.
 
 ---
 

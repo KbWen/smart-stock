@@ -62,8 +62,8 @@ produces a **degenerate** model — expected and disclosed.
 ### 4. Backtest — `backend/backtest.py:run_time_machine`
 Net-of-cost sniper backtest with Taiwan transaction friction (commission, tax,
 slippage) plus Sharpe and worst drawdown. Exposed at `GET /api/backtest`, and the
-**Strategy Lab** (`/backtest`) lets you save/compare parameter bundles. Uses
-`random.seed(42)` — reproducible within a stable universe cache.
+**Strategy Lab** (`/backtest`) lets you save/compare parameter bundles. The
+sample of candidates has a fixed seed — reproducible as long as the same stocks are stored.
 
 ### 5. OOS Eval — `scripts/eval_label_modes.py`
 ```bash

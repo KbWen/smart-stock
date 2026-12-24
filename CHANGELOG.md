@@ -25,6 +25,50 @@ address, in the format of Slack webhooks (Discord: append `/slack`). A slow webh
 app down. A sync without a network logs an error for every stock, so at most 10 alerts are sent per
 minute and the rest arrives as a number. Without the variable nothing is sent, as before.
 
+### Sync and data
+
+- **A sync in which every stock failed is a failure.** It used to end with "updated just now", add a day to
+  the market history and let the daily script go on. It now says how many stocks failed, keeps the time of
+  the last sync that worked, and `python backend/main.py --sync` ends with exit code 1.
+- **Stock names without a network.** `lxml` was missing in `requirements.txt`, so the built-in list of stocks
+  could not be loaded and a fresh install without a network had no names.
+- **Prices of today, taken during the session, are replaced after 14:00.** They used to stay as if they were
+  the closing prices. After the update each stock is downloaded once more.
+- **OTC ETFs** such as 00679B are looked up on the right market.
+- **The lists follow a new model.** They showed the set of scores with the most stocks, so after a training
+  the page could go on showing scores of the old model.
+- An indicator that could not be computed is stored as empty, not as 0. Without a stored indicator the page
+  no longer shows "RSI 50" or "volume 1.0x".
+- An unreadable database is a `503`, not "Stock not found" or an empty list.
+- Search finds a part of a name or code.
+
+### Backtest and comparison
+
+- A backtest that cannot run says why: no model, no prices, nothing above the threshold. It used to show
+  0.00% and a win rate of 0%.
+- **The candidates are drawn from the stocks that have prices.** The old draw took 300 from the whole market;
+  with a partly filled database almost none of them had prices, and a win rate of 100% could come from a
+  single stock. **Results differ from before.** Older benchmarks of your models are therefore not compared
+  with new ones, and the automatic clean-up keeps those models.
+- A model version that you name is the one that is used. If its file is gone, the answer says so; another
+  model used to take its place in silence.
+
+### Dashboard
+
+- The page shows the **date of the prices** and the time of the calculation as two things. A recalculation of
+  old prices used to look like fresh data.
+- An idle dashboard no longer sends dozens of requests a second.
+- Another stock or other backtest settings never show the numbers of the ones before.
+- "KD 黃金交叉" is now **"KD 偏多"**. It marks every day with K above D and K below 80, which is a state: in 90
+  days of 2330 it was on for 33 days, with 9 actual crosses. The value has not changed.
+
+### For scripts that call the API
+
+- `POST /api/sync` and `GET /api/stock/{ticker}/verify?refresh_db=true` need the header
+  `X-Requested-With: XMLHttpRequest`, as the other writing requests do.
+- Values that are not known are `null` where they were `0`, `50` or `1`. A backtest without a result has no
+  `summary` but `error` and `error_code`. Details: `docs/API_CONTRACT.md`.
+
 ### Scripts no longer report work they did not do
 
 - `scripts/validate_twse_prices.py` said "all match" when it had compared nothing. It now says how many
