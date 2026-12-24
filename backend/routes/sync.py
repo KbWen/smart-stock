@@ -3,7 +3,7 @@ from datetime import datetime
 from threading import Lock
 from typing import Any, Callable, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
 
 from backend.limiter import limiter
 from core import config
@@ -11,6 +11,7 @@ from core.ai import get_model_version, predict_prob
 from core.data import (
     fetch_stock_data,
     get_all_tw_stocks,
+    get_price_fetch_time,
     load_indicators_from_db,
     save_indicators_to_db,
     save_score_to_db,
@@ -26,7 +27,10 @@ sync_status = {
     "current": 0,
     "failed_count": 0,
     "current_ticker": "",
+    # Time of the last sync that saved something, and how the last sync ended ("ok", "partial"
+    # or "failed"; None before the first one).
     "last_updated": None,
+    "last_result": None,
     "sync_epoch": 0,
 }
 sync_status_lock = Lock()
@@ -72,36 +76,56 @@ def _try_start_sync() -> bool:
     with sync_status_lock:
         if sync_status["is_syncing"]:
             return False
-        sync_status["is_syncing"] = True
+        sync_status.update(is_syncing=True, total=0, current=0, failed_count=0, current_ticker="")
         return True
 
 
-def _mark_sync_completed() -> None:
+def _mark_sync_completed(result: str = "ok", saved: bool = True) -> None:
     with sync_status_lock:
         sync_status["is_syncing"] = False
-        sync_status["last_updated"] = datetime.now().isoformat(timespec="seconds")
+        sync_status["last_result"] = result
+        if saved:
+            sync_status["last_updated"] = datetime.now().isoformat(timespec="seconds")
         sync_status["sync_epoch"] += 1
 
 
-def run_sync_task(limit: Optional[int] = None) -> None:
+def _indicators_are_fresh(ticker: str, cached: Optional[dict[str, Any]], model_version: str) -> bool:
+    """Saved in the last 6 hours, by this model version, and from the bars that are stored now."""
+    if not cached or cached.get("model_version") != model_version:
+        return False
+    try:
+        updated_at = datetime.fromisoformat(str(cached.get("updated_at")).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    updated_at = updated_at.astimezone()  # stored without a zone: local time
+    if (datetime.now().astimezone() - updated_at).total_seconds() >= 21600:
+        return False
+    fetched_at = get_price_fetch_time(ticker)
+    return fetched_at is not None and updated_at >= fetched_at
+
+
+def run_sync_task(limit: Optional[int] = None) -> Optional[str]:
+    """Sync all stocks. Returns "ok", "partial" or "failed"; None when a sync is already running."""
     if not _try_start_sync():
         logger.warning("Sync task triggered but already running.")
-        return
+        return None
 
     logger.info("Starting background sync task...")
+    result = "failed"
+    saved = False
 
     try:
         all_stocks = get_all_tw_stocks()
         if limit is not None and limit > 0:
             all_stocks = all_stocks[:limit]
             logger.info("Dev limit applied: only syncing the first %s stocks.", limit)
-        _sync_status_update(total=len(all_stocks), current=0, failed_count=0)
+        _sync_status_update(total=len(all_stocks))
 
         if not all_stocks:
-            logger.info("No stocks to sync.")
-            return
+            logger.error("No stock list: nothing to sync.")
+            return result
 
-        def process_stock(stock: dict[str, Any]) -> None:
+        def process_stock(stock: dict[str, Any]) -> str:
             ticker = stock["code"]
             name = stock["name"]
 
@@ -111,24 +135,13 @@ def run_sync_task(limit: Optional[int] = None) -> None:
                 cached = load_indicators_from_db(ticker)
                 current_model_version = get_model_version()
 
-                should_skip = False
-                if cached and cached.get("model_version") == current_model_version:
-                    updated_at = cached["updated_at"]
-                    if isinstance(updated_at, str):
-                        if "Z" in updated_at:
-                            updated_at = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
-                        else:
-                            updated_at = datetime.fromisoformat(updated_at)
-
-                    now = datetime.now(updated_at.tzinfo) if updated_at.tzinfo else datetime.now()
-                    if (now - updated_at).total_seconds() < 21600:
-                        should_skip = True
-
-                if should_skip:
-                    _sync_status_increment_current()
-                    return
-
+                # First the prices (from the database when they are current): whether the saved
+                # indicators are still good depends on them.
                 df = fetch_stock_data(ticker, days=730, force_download=False)
+                if len(df) >= 60 and _indicators_are_fresh(ticker, cached, current_model_version):
+                    _sync_status_increment_current()
+                    return "fresh"
+
                 if not df.empty and len(df) >= 60:
                     from core.indicators_v2 import compute_v4_indicators
                     from core.rise_score_v2 import calculate_rise_score_v2
@@ -159,38 +172,54 @@ def run_sync_task(limit: Optional[int] = None) -> None:
 
                     save_score_to_db(ticker, score, ai_prob, model_version=current_model_version)
                     save_indicators_to_db(ticker, df, model_version=current_model_version)
+                else:
+                    logger.warning("Sync: %s has %s daily bars, 60 are needed.", ticker, len(df))
+                    _sync_status_increment_current(failed=True)
+                    return "failed"
 
             except Exception:
                 logger.exception("Sync error for %s", ticker)
                 _sync_status_increment_current(failed=True)
-                return
+                return "failed"
 
             _sync_status_increment_current()
+            return "saved"
 
         num_workers = min(config.CONCURRENCY_WORKERS, len(all_stocks))
         logger.info("Syncing %s stocks with %s workers.", len(all_stocks), num_workers)
         with ThreadPoolExecutor(max_workers=num_workers) as executor:
-            executor.map(process_stock, all_stocks)
+            outcomes = list(executor.map(process_stock, all_stocks))
 
-        logger.info("Sync task completed successfully.")
+        saved = "saved" in outcomes
+        failed = outcomes.count("failed")
+        if failed < len(outcomes):
+            result = "partial" if failed else "ok"
+        logger.info("Sync task finished: %s (%s of %s stocks failed).", result, failed, len(outcomes))
 
     except Exception:
         logger.exception("Fatal error in run_sync_task")
     finally:
-        try:
-            from core.market import get_market_status, save_market_history
-            status = get_market_status()
-            if status.get("bull_ratio") is not None:
-                save_market_history(status)
-        except Exception:
-            logger.exception("Failed to save market history during sync")
+        if result != "failed":
+            try:
+                from core.market import get_market_status, save_market_history
+                status = get_market_status()
+                if status.get("bull_ratio") is not None:
+                    save_market_history(status)
+            except Exception:
+                logger.exception("Failed to save market history during sync")
         _run_cache_clearers()
-        _mark_sync_completed()
+        _mark_sync_completed(result, saved)
+    return result
 
 
 @router.post("/api/sync")
 @limiter.limit("5/minute")
-def trigger_sync(request: Request, background_tasks: BackgroundTasks, limit: Optional[int] = None):
+def trigger_sync(
+    request: Request, background_tasks: BackgroundTasks, limit: Optional[int] = Query(None, ge=1)
+):
+    # The same light CSRF defense as POST /api/smart_scan.
+    if request.headers.get("X-Requested-With") != "XMLHttpRequest":
+        raise HTTPException(status_code=403, detail="Missing X-Requested-With header")
     current_status = get_sync_status_snapshot()
     if current_status["is_syncing"]:
         return {"message": "Sync already in progress"}

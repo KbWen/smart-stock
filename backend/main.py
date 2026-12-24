@@ -1,5 +1,6 @@
 import argparse
 import os
+import sqlite3
 import sys
 
 # Add parent directory to path - MUST BE FIRST for core imports
@@ -21,7 +22,7 @@ from backend.routes.sync import run_sync_task, router as sync_router
 from backend.routes.system import router as system_router
 from backend.routes.transparency import router as transparency_router
 from backend.repositories.strategy_repo import StrategyRepository
-from core.data import get_all_tw_stocks, init_db
+from core.data import DatabaseUnavailable, get_all_tw_stocks, init_db
 from core.logger import setup_logger
 
 logger = setup_logger("backend")
@@ -59,6 +60,20 @@ async def global_exception_handler(request: Request, exc: Exception):
         content={
             "status": "error",
             "message": "Internal server error",
+            "path": request.url.path,
+        },
+    )
+
+
+@app.exception_handler(DatabaseUnavailable)
+@app.exception_handler(sqlite3.DatabaseError)
+async def database_exception_handler(request: Request, exc: Exception):
+    logger.error("Database unavailable: %s", exc, exc_info=exc)
+    return JSONResponse(
+        status_code=503,
+        content={
+            "status": "error",
+            "message": "Database unavailable",
             "path": request.url.path,
         },
     )
@@ -164,10 +179,14 @@ if __name__ == "__main__":
     parser.add_argument("--sync", action="store_true", help="Run sync and exit")
     parser.add_argument("--limit", type=int, default=None, help="Limit number of stocks to sync")
     args = parser.parse_args()
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit must be 1 or more")
 
     if args.sync:
         print("Starting Sync-Only Mode...")
-        run_sync_task(limit=args.limit)
+        if run_sync_task(limit=args.limit) not in ("ok", "partial"):
+            print("Sync FAILED, see the messages above.", file=sys.stderr)
+            sys.exit(1)
         print("Sync Complete.")
     else:
         try:
