@@ -14,7 +14,9 @@ from core.ai.common import MIN_FEATURE_ROWS
 from core.utils import finite_or_none, safe_float, to_ai_percent
 
 
-def technical_summary(price: Any, indicators: Any, squeeze: bool, volume_spike: bool) -> str:
+def technical_summary(
+    price: Any, indicators: Any, squeeze: bool, volume_spike: bool, score_gap: Optional[str] = None
+) -> str:
     """The technical summary: one true sentence per indicator, and none about a missing one.
 
     `indicators` is the stored row or the last row of a computed frame. The stored row holds 0 for a
@@ -48,6 +50,8 @@ def technical_summary(price: Any, indicators: Any, squeeze: bool, volume_spike: 
 
     if sentences:
         return " ".join(sentences)
+    if score_gap == "no_price_movement":
+        return "近期價格沒有變動，指標無法計算。"
     if rsi is None:
         return "技術指標資料不足，無法產生摘要。"
     return "目前為中性盤整，留意進場訊號。"
@@ -113,6 +117,18 @@ class V4StockDetailService:
 
         df = self.stock_repo.load_price_history(ticker)
         return {} if df.empty else compute_v4_indicators(df).iloc[-1].to_dict()
+
+    def _stored_score_gap(self, ticker: str, db_score: dict[str, Any]) -> Optional[str]:
+        """Why the stored total score is missing. Only then the price history has to be read."""
+        if finite_or_none(db_score.get("total_score")) is not None:
+            return None
+        from core.indicators_v2 import compute_v4_indicators
+        from core.rise_score_v2 import calculate_rise_score_v2, score_unavailable_reason
+
+        df = self.stock_repo.load_price_history(ticker)
+        if df.empty:
+            return None
+        return score_unavailable_reason(calculate_rise_score_v2(compute_v4_indicators(df)))
 
     def clear_cache(self) -> None:
         with self._cache_lock:
@@ -230,6 +246,7 @@ class V4StockDetailService:
             squeeze_flag = self._to_bool(cached_indicators.get("is_squeeze"))
             golden_cross_flag = self._to_bool(cached_indicators.get("kd_cross_flag"))
             volume_spike_flag = safe_float(cached_indicators.get("rel_vol")) > 1.5
+            score_gap = self._stored_score_gap(ticker, db_score)
 
             response = {
                 "ticker": ticker,
@@ -242,12 +259,15 @@ class V4StockDetailService:
                     "momentum": finite_or_none(db_score.get("momentum_score"), 1),
                     "volatility": finite_or_none(db_score.get("volatility_score"), 1),
                 },
+                "score_unavailable_reason": score_gap,
                 "ai_probability": to_ai_percent(ai_prob),
                 # This branch does not load the price history of a stock with stored
                 # indicators (a test asserts it must not), so the cause of a missing number
                 # is unknown here rather than guessed. The recompute branch below names it.
                 "ai_unavailable_reason": None,
-                "analyst_summary": technical_summary(price, cached_indicators, squeeze_flag, volume_spike_flag),
+                "analyst_summary": technical_summary(
+                    price, cached_indicators, squeeze_flag, volume_spike_flag, score_gap
+                ),
                 "signals": {
                     "squeeze": squeeze_flag,
                     "golden_cross": golden_cross_flag,
@@ -259,7 +279,7 @@ class V4StockDetailService:
             return response
 
         from core.indicators_v2 import compute_v4_indicators
-        from core.rise_score_v2 import calculate_rise_score_v2
+        from core.rise_score_v2 import calculate_rise_score_v2, score_unavailable_reason
 
         df = self.stock_repo.load_price_history(ticker)
         if df.empty:
@@ -270,6 +290,7 @@ class V4StockDetailService:
         df = compute_v4_indicators(df)
         df = calculate_rise_score_v2(df)
         latest = df.iloc[-1]
+        score_gap = score_unavailable_reason(df)
 
         ai_result = self.predict_prob(df)
         ai_prob = None  # None = prediction unavailable (rendered as N/A, not a fake 0.0)
@@ -301,9 +322,10 @@ class V4StockDetailService:
                 "momentum": finite_or_none(latest["momentum_score_v2"], 1),
                 "volatility": finite_or_none(latest["volatility_score_v2"], 1),
             },
+            "score_unavailable_reason": score_gap,
             "ai_probability": to_ai_percent(ai_prob),
             "ai_unavailable_reason": ai_unavailable_reason,
-            "analyst_summary": technical_summary(price, latest, squeeze_flag, volume_spike_flag),
+            "analyst_summary": technical_summary(price, latest, squeeze_flag, volume_spike_flag, score_gap),
             "signals": {
                 "squeeze": squeeze_flag,
                 "golden_cross": golden_cross_flag,

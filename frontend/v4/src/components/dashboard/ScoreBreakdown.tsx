@@ -11,6 +11,8 @@ export interface ScoreModelHealth {
     version?: string
 }
 
+export type ScoreUnavailableReason = 'no_price_movement' | 'insufficient_history'
+
 interface ScoreBreakdownProps {
     scores: {
         total: number | null
@@ -18,6 +20,8 @@ interface ScoreBreakdownProps {
         momentum: number | null
         volatility: number | null
     } | null
+    /** Why there is no total score. */
+    scoreUnavailableReason?: ScoreUnavailableReason | null
     aiProbability: number | null
     aiUnavailableReason?: 'insufficient_history' | null
     /** null = no indicators stored for this stock, which is not the same as no signal. */
@@ -85,13 +89,28 @@ const AI_UNAVAILABLE_MODEL_OK =
     '這檔股票目前沒有 AI 機率。模型本身是正常的，所以缺的是這檔股票這一側的條件（最常見的是歷史資料長度不足），' +
     '重新訓練不會有幫助。技術分數仍正常運作。'
 
-function aiUnavailableText(reason: string | null | undefined, modelStatus: string | undefined): string {
+const AI_UNAVAILABLE_NO_MOVEMENT =
+    '這檔股票近期價格沒有變動，模型需要的指標算不出來，所以不預測。重新訓練不會有幫助。'
+
+const SCORE_UNAVAILABLE: Record<ScoreUnavailableReason, string> = {
+    no_price_movement: '近期價格沒有變動，指標無法計算',
+    insufficient_history: '歷史資料不足 20 個交易日，指標無法計算',
+}
+
+function aiUnavailableText(
+    reason: string | null | undefined,
+    modelStatus: string | undefined,
+    scoreReason: ScoreUnavailableReason | null | undefined,
+): string {
+    if (scoreReason === 'no_price_movement' && modelStatus === 'ok') return AI_UNAVAILABLE_NO_MOVEMENT
     if (reason && AI_UNAVAILABLE_TOOLTIP[reason]) return AI_UNAVAILABLE_TOOLTIP[reason]
     if (modelStatus === 'ok') return AI_UNAVAILABLE_MODEL_OK
     return AI_UNAVAILABLE_NO_MODEL
 }
 
-const ScoreBreakdown: React.FC<ScoreBreakdownProps> = ({ scores, aiProbability, aiUnavailableReason, signals, modelHealth }) => {
+const ScoreBreakdown: React.FC<ScoreBreakdownProps> = ({
+    scores, scoreUnavailableReason, aiProbability, aiUnavailableReason, signals, modelHealth,
+}) => {
     const displayProb = useCountUp(aiProbability ?? 0)
     const aiUnhealthy = !!modelHealth && modelHealth.status !== 'ok'
 
@@ -127,12 +146,17 @@ const ScoreBreakdown: React.FC<ScoreBreakdownProps> = ({ scores, aiProbability, 
                 <div>
                     <div className="mb-1 text-[10px] uppercase tracking-wider font-bold text-dark-muted">技術總分</div>
                     <div className="text-3xl font-bold font-mono text-sniper-green">{formatNumber(scores?.total)}</div>
+                    {scores?.total == null && scoreUnavailableReason && (
+                        <div className="mt-1 text-[10px] leading-tight text-dark-muted">
+                            {SCORE_UNAVAILABLE[scoreUnavailableReason]}
+                        </div>
+                    )}
                 </div>
                 <div>
                     <div className="mb-1 text-[10px] uppercase tracking-wider font-bold text-dark-muted">AI 預測機率</div>
                     <div className="text-3xl font-bold font-mono text-sniper-gold">
                         {aiProbability == null ? (
-                            <Tooltip content={aiUnavailableText(aiUnavailableReason, modelHealth?.status)}>
+                            <Tooltip content={aiUnavailableText(aiUnavailableReason, modelHealth?.status, scoreUnavailableReason)}>
                                 <span className="cursor-help border-b border-dashed border-dark-muted/40">N/A</span>
                             </Tooltip>
                         ) : `${(displayProb ?? 0).toFixed(1)}%`}

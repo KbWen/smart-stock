@@ -1,5 +1,21 @@
 # Changelog
 
+## [Unknown Is Not Zero — indicators] - 2026-12-24
+
+A stock that is suspended or does not trade has one price for days. The app read that as a signal: K and D
+were 0 ("extremely oversold"), RSI kept its last value forever, and the narrow Bollinger bands counted as a
+low-volatility squeeze with bonus points. Measured on 2330 with 15 invented days without a trade: the total
+went from 60 to **70** and the squeeze signal appeared.
+
+Such a stock now has no RSI, K, D, momentum, volatility or total score, and no squeeze signal. It is listed
+after all others, the detail view says why, and the market breadth does not count it. On every day on which
+the price moved, all numbers are the same as before; only the first 19 days of a stock's history, for which
+the indicators do not exist yet, are empty as well.
+
+**After the update** run `python backend/recalculate.py --all` once: scores that are already stored are
+replaced by the next calculation, not by the update itself. `--all` is new. Without it the script skips
+scores that are less than 6 hours old, also after a change of the formulas.
+
 ## [Readable and honest failures] - 2026-12-24
 
 ### A fresh clone works
@@ -76,7 +92,7 @@ minute and the rest arrives as a number. Without the variable nothing is sent, a
   days it checked and ends with exit code 2 when there was none.
 - `scripts/migrate_scores_robust.py` turned missing scores into `0.0`. A missing score stays empty. The
   script also uses the database of `DB_PATH` now. Scores that an earlier run set to 0 do not come back
-  by themselves; `python backend/recalculate.py` computes them again for the
+  by themselves; `python backend/recalculate.py --all` computes them again for the
   current model.
 - `fetch_stocks.py` found nothing on Mondays and Tuesdays, because it compared with a price from the
   weekend. It now takes the last trading day before each date and prints the two days it used.

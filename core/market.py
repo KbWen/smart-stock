@@ -11,21 +11,23 @@ def get_market_status():
 
     Uses SQL aggregates instead of loading the full table into Pandas, and the
     model version of get_display_model_version, as the candidate list does.
+    Stocks without a score (the price does not move) are not counted.
     ``ai_sentiment`` is None when no stock has an AI probability.
     """
     conn = get_db_connection()
     try:
         price_date = get_price_date(conn)
         model_version = get_display_model_version(conn)
+        empty = {
+            "bull_ratio": 0,
+            "market_temp": 0,
+            "ai_sentiment": None,
+            "breadth_level": "UNKNOWN",
+            "total_stocks": 0,
+            "price_date": price_date,
+        }
         if model_version is None:
-            return {
-                "bull_ratio": 0,
-                "market_temp": 0,
-                "ai_sentiment": None,
-                "breadth_level": "UNKNOWN",
-                "total_stocks": 0,
-                "price_date": price_date,
-            }
+            return empty
 
         # Aggregate metrics in SQL — avoids loading ~1000 rows into Python.
         agg = conn.execute(
@@ -42,12 +44,14 @@ def get_market_status():
                        WHERE model_version = ?
                        ORDER BY ai_probability DESC LIMIT 50))   AS ai_sentiment
             FROM stock_scores
-            WHERE model_version = ?
+            WHERE model_version = ? AND total_score IS NOT NULL
             """,
             (model_version, model_version, model_version),
         ).fetchone()
 
         total_stocks = agg[0]
+        if total_stocks == 0:
+            return empty
         bull_count = agg[1] or 0
         market_temp = agg[2] or 0.0
         ai_sentiment = agg[3]

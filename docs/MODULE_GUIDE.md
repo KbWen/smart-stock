@@ -77,7 +77,7 @@ This document provides a detailed breakdown of the key Python modules in the sys
 
 **Purpose**: Batch processing script.
 
-* Iterates through all 1000+ stocks in the DB.
+* Takes the stocks with new prices or with scores older than 6 hours; `--all` takes every stock in the DB.
 * Computes V2 indicators and scores.
 * Updates the `stock_scores` table.
 

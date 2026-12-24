@@ -421,6 +421,7 @@ V4 stock detail: scores, indicators, signals.
     "momentum": 30.0,
     "volatility": 17.5
   },
+  "score_unavailable_reason": null,
   "ai_probability": 74.0,
   "ai_unavailable_reason": null,
   "analyst_summary": "強勢多頭：股價站穩 SMA20 與 SMA60 之上。 動能：RSI 位於多方區間（40–70）。",
@@ -434,7 +435,9 @@ V4 stock detail: scores, indicators, signals.
 ```
 
 A stored score that is less than 6 hours old is returned as it is; otherwise the scores are computed from the
-stored prices. A score that could not be computed is `null`. `analyst_summary` is Chinese text with one sentence
+stored prices. A score that could not be computed is `null`; `total` is `null` when one of its parts is, and
+`score_unavailable_reason` then says why: `"no_price_movement"` (the price stood still, so RSI, KD or the
+Bollinger bands have no value), `"insufficient_history"` (fewer than 20 stored days) or `null` (another cause). `analyst_summary` is Chinese text with one sentence
 per indicator; it says nothing about an indicator that is missing. `model_health` has the fields described at
 `GET /api/transparency`.
 

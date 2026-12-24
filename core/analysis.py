@@ -13,7 +13,10 @@ def calculate_rsi(data: pd.DataFrame, window: int = 14) -> pd.Series:
     avg_loss = loss.ewm(alpha=1/window, min_periods=window, adjust=False).mean()
     
     rs = avg_gain / avg_loss
-    return 100 - (100 / (1 + rs))
+    rsi = 100 - (100 / (1 + rs))
+    # Wilder's averages never forget, so a price that stands still keeps its last RSI forever.
+    unchanged = (delta == 0).rolling(window=window).sum() == window
+    return rsi.mask(unchanged)
 
 def calculate_macd(data: pd.DataFrame) -> tuple:
     exp1 = data['close'].ewm(span=12, adjust=False).mean()
@@ -39,12 +42,16 @@ def calculate_kd(data: pd.DataFrame, period: int = 9) -> pd.DataFrame:
     low_min = data['low'].rolling(window=period).min()
     high_max = data['high'].rolling(window=period).max()
     
-    rsv = (data['close'] - low_min) / (high_max - low_min + 1e-9) * 100
+    # One single price in the whole window has no position in its range. Without the mask the epsilon
+    # makes it 0, which reads as "extremely oversold" for a stock that nobody trades.
+    price_range = high_max - low_min
+    rsv = ((data['close'] - low_min) / (price_range + 1e-9) * 100).where(price_range > 0)
     
     # Calculate K and D (using EWMA equivalent)
-    # K = 2/3 * PrevK + 1/3 * RSV
-    k = rsv.ewm(com=2, adjust=False).mean()
-    d = k.ewm(com=2, adjust=False).mean()
+    # K = 2/3 * PrevK + 1/3 * RSV, over the days that have an RSV. ewm() repeats the last value on a
+    # day without one, so those days are masked again.
+    k = rsv.ewm(com=2, adjust=False, ignore_na=True).mean().where(rsv.notna())
+    d = k.ewm(com=2, adjust=False, ignore_na=True).mean().where(rsv.notna())
     
     data['k'] = k
     data['d'] = d
@@ -57,7 +64,12 @@ def calculate_bollinger(data: pd.DataFrame, window: int = 20) -> pd.DataFrame:
     data['bb_upper'] = sma + (std * 2)
     data['bb_lower'] = sma - (std * 2)
     data['bb_width'] = (data['bb_upper'] - data['bb_lower']) / sma
-    data['bb_percent'] = (data['close'] - data['bb_lower']) / (data['bb_upper'] - data['bb_lower'] + 1e-9)
+    # Bands without any width have no inside. Compared on the closes: a rolling std of equal values can
+    # leave a rounding residue instead of 0.
+    has_width = data['close'].rolling(window=window).max() > data['close'].rolling(window=window).min()
+    data['bb_percent'] = (
+        (data['close'] - data['bb_lower']) / (data['bb_upper'] - data['bb_lower'] + 1e-9)
+    ).where(has_width)
     return data
 
 def calculate_atr(data: pd.DataFrame, window: int = 14) -> pd.Series:
@@ -98,7 +110,9 @@ def generate_analysis_report(last_row, prev_row, trend_score, momentum_score, vo
         
     # 2. Momentum Analysis (V2 Weights Match)
     rsi = last_row.get('rsi', 50)
-    if rsi > 75:
+    if pd.isna(rsi):
+        report['momentum'] = "Not available (the price did not move, or too few days)."
+    elif rsi > 75:
         report['momentum'] = f"Overheated (RSI {rsi:.1f}). Overbought."
     elif rsi < 35:
         report['momentum'] = f"Weak / Oversold (RSI {rsi:.1f})."
@@ -112,7 +126,9 @@ def generate_analysis_report(last_row, prev_row, trend_score, momentum_score, vo
     vol_ma20 = last_row.get('vol_ma20', 1)
     current_vol = last_row['volume']
     
-    if bb_width < 0.08:
+    if last_row.get('squeeze_unknown', 0) == 1:
+        report['setup'] = "Not available (hardly any trading in the last 20 days)."
+    elif bb_width < 0.08:
         report['setup'] = "Extreme Volatility Squeeze (Sniper Target)."
     elif current_vol > vol_ma20 * 1.5:
         report['setup'] = "Volume Breakout Detected."

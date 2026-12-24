@@ -126,4 +126,35 @@ describe('ScoreBreakdown — explainable screening', () => {
         expect(screen.queryByText(/0\.0/)).toBeNull()
         expect(screen.getByText(/指標資料不足/)).toBeTruthy()
     })
+
+    /* docs/specs/unknown-is-not-zero-indicators.md, rule 8 */
+    it.each([
+        ['no_price_movement', /近期價格沒有變動，指標無法計算/],
+        ['insufficient_history', /歷史資料不足 20 個交易日/],
+    ] as const)('says why there is no score: %s', (reason, text) => {
+        render(
+            <ScoreBreakdown
+                scores={{ total: null, trend: 20, momentum: null, volatility: null }}
+                scoreUnavailableReason={reason}
+                aiProbability={null}
+            />,
+        )
+        expect(screen.getByText(text)).toBeTruthy()
+        expect(screen.getAllByText('—').length).toBeGreaterThan(0)
+        expect(screen.queryByText('0.0')).toBeNull()
+    })
+
+    it('does not advise a training for a stock whose price stands still', () => {
+        render(
+            <ScoreBreakdown
+                scores={{ total: null, trend: 20, momentum: null, volatility: null }}
+                scoreUnavailableReason="no_price_movement"
+                aiProbability={null}
+                modelHealth={{ status: 'ok' }}
+            />,
+        )
+        fireEvent.mouseEnter(screen.getByText('N/A'))
+        expect(screen.getByText(/模型需要的指標算不出來/)).toBeTruthy()
+        expect(screen.queryByText(/train_ai/)).toBeNull()
+    })
 })

@@ -248,6 +248,17 @@ def test_recalculation_reports_failure_only_when_nothing_was_calculated(monkeypa
     assert recalculate.recalculate_all() is ok
 
 
+@pytest.mark.parametrize("argv, updated", [([], 0), (["--all"], 1)])
+def test_all_replaces_scores_that_are_still_fresh(recalc_db, caplog, argv, updated):
+    """After an update of the formulas every stored score is out of date, however new it is."""
+    recalc_db.save_to_db("2330", _bars(80))
+    assert recalculate.main([]) == 0
+    with caplog.at_level("INFO", logger=recalculate.logger.name):
+        caplog.clear()
+        assert recalculate.main(argv) == 0
+    assert _final_counts(caplog)["Updated"] == updated
+
+
 def test_batch_jobs_log_where_the_alerts_are_sent():
     from core.logger import alert_handler
 

@@ -1,3 +1,4 @@
+import argparse
 import sys
 import os
 import pandas as pd
@@ -101,12 +102,9 @@ def recalculate_all(incremental: bool = True, stale_hours: int = 6):
             if is_v4:
                 df = compute_v4_indicators(df)
                 df = calculate_rise_score_v2(df)
-                # Prevent NaN propagation to frontend/API payloads. DISPLAY ONLY --
-                # `df_for_model` keeps the NaNs so predict_prob() can still tell which
-                # features could not be computed and refuse rather than score an invented
-                # input. See docs/specs/unknown-is-not-zero-ml-features.md.
-                df_for_model = df
-                df = df.fillna(0)
+                # No fill here: a score that could not be computed is stored as NULL, and
+                # predict_prob() has to see which features are missing to refuse rather than
+                # score an invented input. See docs/specs/unknown-is-not-zero-*.md.
                 last_row = df.iloc[-1]
                 score = {
                     'total_score': last_row.get('total_score_v2', 0),
@@ -132,13 +130,13 @@ def recalculate_all(incremental: bool = True, stale_hours: int = 6):
             if cache_key in ai_cache:
                 ai_prob = ai_cache[cache_key]
             else:
-                ai_result = predict_prob(df_for_model)
+                ai_result = predict_prob(df)
                 # None = prediction unavailable (stored as NULL, not a fake 0.0)
                 ai_prob = ai_result.get('prob') if isinstance(ai_result, dict) else ai_result
                 ai_cache[cache_key] = ai_prob
 
             save_score_to_db(ticker, score, ai_prob, model_version=current_model_version)
-            save_indicators_to_db(ticker, df_for_model, model_version=current_model_version)
+            save_indicators_to_db(ticker, df, model_version=current_model_version)
 
             with lock:
                 sync_status["updated"] += 1
@@ -170,5 +168,13 @@ def recalculate_all(incremental: bool = True, stale_hours: int = 6):
     return not sync_status["errors"] or sync_status["updated"] > 0
 
 
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Calculate scores, indicators and AI probabilities from the stored prices.")
+    parser.add_argument("--all", action="store_true",
+                        help="also the stocks whose scores are less than 6 hours old; use it after a change of the formulas")
+    args = parser.parse_args(argv)
+    return 0 if recalculate_all(incremental=not args.all) else 1
+
+
 if __name__ == "__main__":
-    sys.exit(0 if recalculate_all() else 1)
+    sys.exit(main())
