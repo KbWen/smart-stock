@@ -229,3 +229,28 @@ def test_recalculate_counts_every_stock_once_and_goes_on_after_an_error(recalc_d
         recalculate.recalculate_all(incremental=False)
     assert _final_counts(caplog) == {"Processed": 4, "Updated": 1, "Skipped": 2, "Errors": 1}
     assert recalc_db.get_latest_score_for_ticker("2330") is not None
+
+
+@pytest.mark.parametrize("broken, ok", [([], True), (["2317"], True), (["2317", "2330"], False)])
+def test_recalculation_reports_failure_only_when_nothing_was_calculated(monkeypatch, broken, ok):
+    """The daily script prints "Best picks are ready" unless this ends with an error."""
+    def load(ticker, days):
+        if ticker in broken:
+            raise ValueError("unreadable")
+        return pd.DataFrame({"date": pd.date_range("2026-01-01", periods=90), "open": 10.0, "high": 11.0,
+                             "low": 9.0, "close": [10 + i % 7 for i in range(90)], "volume": 1000})
+
+    monkeypatch.setattr(recalculate, "_load_target_tickers", lambda **k: ["2317", "2330"])
+    monkeypatch.setattr(recalculate, "load_from_db", load)
+    monkeypatch.setattr(recalculate, "predict_prob", lambda *a, **k: None)
+    monkeypatch.setattr(recalculate, "save_score_to_db", lambda *a, **k: None)
+    monkeypatch.setattr(recalculate, "save_indicators_to_db", lambda *a, **k: None)
+    assert recalculate.recalculate_all() is ok
+
+
+def test_batch_jobs_log_where_the_alerts_are_sent():
+    from core.logger import alert_handler
+
+    train_ai = importlib.import_module("backend.train_ai")
+    for job in (recalculate, train_ai):
+        assert alert_handler in job.logger.handlers

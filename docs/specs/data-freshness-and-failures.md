@@ -27,8 +27,9 @@ Sync
 2. A sync in which every stock failed, that found no stock list, or that stopped on an error is a failed
    sync. `last_updated` keeps the time of the last sync that saved something, and nothing is added to
    the market history.
-3. `python backend/main.py --sync` ends with exit code 1 after a failed sync, so that the daily scripts
-   stop.
+3. `python backend/main.py --sync` ends with exit code 1 after a failed sync, and
+   `python backend/recalculate.py` when every calculation failed, so that the daily scripts stop. Errors of
+   the training and the recalculation reach the log file and the alert webhook, as those of the sync do.
 4. `POST /api/sync` accepts `limit` from 1 upwards; anything else is a `422`. It requires the header
    `X-Requested-With: XMLHttpRequest`, as the other writing endpoints do.
 5. The dashboard shows how the sync ended and how many stocks failed until the next one starts. A
@@ -42,7 +43,9 @@ Freshness
 7. A bar of the current day that was downloaded before 14:00 Taiwan time is provisional. The next fetch
    after that time downloads it again instead of taking it from the database.
 8. Lists and market status show the newest complete set of scores: of the model versions whose number
-   of stocks is at least 80% of the largest set, the one calculated last. All views use the same choice.
+   of stocks is at least 80% of the largest set, the one calculated last. The parts of a score in a list
+   come from the same set as its total. The detail view calculates a stock anew when its scores are old, so
+   it shows the stock's own newest calculation and its time.
 9. `scripts` and jobs that save a stock's scores also save its indicators, so both describe the same day.
 
 Values

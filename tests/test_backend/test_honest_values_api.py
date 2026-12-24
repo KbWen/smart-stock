@@ -372,3 +372,38 @@ def test_strategy_ids_that_no_row_can_have(client, strategy_id):
     assert client.put(f"/api/strategies/{huge}", json={"notes": "x"}, headers=XHR).status_code == 422
     assert client.delete(f"/api/strategies/{huge}", headers=XHR).status_code == 422
     assert client.delete(f"/api/strategies/{2**63 - 1}", headers=XHR).status_code == 404
+
+
+# --- One set of scores, one kind of database error ---------------------------------------------------
+
+
+def test_the_list_and_its_parts_come_from_the_same_set_of_scores(client):
+    """A recalculation with a new model has reached one stock of three. The list still shows the old set,
+    so the trend, momentum and volatility the page merges into it must not be the new ones."""
+    for ticker in ("1101", "2317", "2330"):
+        _store_score(ticker, version="v4.20260101_0000")
+    _store_score("2330", total=20.0, version="v4.20260202_0000", trend_score=5.0)
+    _store_score("9999", version="v4.20260202_0000")
+
+    row = next(r for r in client.get(CANDIDATES).json() if r["ticker"] == "2330")
+    meta = client.get("/api/v4/meta?tickers=2330,9999").json()["data"]
+    assert (row["rise_score"], row["trend"]) == (70.0, 40.0)
+    assert (meta["2330"]["total_score"], meta["2330"]["trend_score"]) == (70.0, 40.0)
+    assert meta["9999"]["total_score"] == 70.0  # only in the new set: better than nothing
+
+
+@pytest.mark.parametrize("url", [
+    CANDIDATES, "/api/v4/meta?tickers=2330", "/api/v4/stock/2330", "/api/v4/stock/2330/history",
+    "/api/v4/stock/2330/sparkline", "/api/stock/2330", "/api/top_picks", "/api/market_status",
+    "/api/search?q=23", "/api/strategies", "/api/backtest?days=30", "/api/transparency",
+])
+def test_an_unreadable_database_is_a_503_everywhere(client, monkeypatch, tmp_path, url):
+    broken = tmp_path / "broken.db"
+    broken.write_bytes(b"this is not a database" * 100)
+    monkeypatch.setattr(core.config, "DB_PATH", str(broken))
+    transparency_route._reset_transparency_cache()
+    try:
+        reply = client.get(url)
+    finally:
+        transparency_route._reset_transparency_cache()
+    assert (reply.status_code, reply.json()["message"]) == (503, "Database unavailable")

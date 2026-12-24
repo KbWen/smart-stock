@@ -2,6 +2,7 @@ from typing import Any, Optional
 
 from core.data import (
     get_db_connection,
+    get_display_model_version,
     get_latest_score_for_ticker,
     get_top_scores_from_db,
     save_score_to_db,
@@ -30,28 +31,21 @@ class ScoreRepository:
         save_score_to_db(ticker, score_payload, ai_prob=ai_prob, model_version=model_version)
 
     def load_latest_scores_for_tickers(self, tickers: list[str]) -> dict[str, dict[str, Any]]:
+        """The stored scores of each ticker, from the set that lists and market status show."""
         if not tickers:
             return {}
 
         conn = get_db_connection()
         try:
             placeholders = ",".join(["?"] * len(tickers))
-            # Use a GROUP BY aggregation + JOIN instead of a correlated subquery.
-            # The correlated form ran one subquery per row (O(N)); this form uses
-            # a single group-by pass and is significantly faster for large batches.
+            # The candidate list merges these parts into its own rows, so they have to come from the
+            # set of scores the list shows. A stock that set does not hold gets its newest row.
             query = f"""
-            SELECT s.*
-            FROM stock_scores s
-            INNER JOIN (
-                SELECT ticker, MAX(updated_at) AS max_updated_at
-                FROM stock_scores
-                WHERE ticker IN ({placeholders})
-                GROUP BY ticker
-            ) m ON s.ticker = m.ticker AND s.updated_at = m.max_updated_at
-            WHERE s.ticker IN ({placeholders})
-            ORDER BY s.rowid DESC
+            SELECT * FROM stock_scores
+            WHERE ticker IN ({placeholders})
+            ORDER BY (model_version = ?) DESC, updated_at DESC, rowid DESC
         """
-            rows = conn.execute(query, tickers + tickers).fetchall()
+            rows = conn.execute(query, [*tickers, get_display_model_version(conn)]).fetchall()
             result: dict[str, dict[str, Any]] = {}
             for row in rows:
                 row_dict = dict(row)

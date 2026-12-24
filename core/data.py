@@ -104,10 +104,11 @@ def get_db_connection():
     return _create_db_connection()
 
 
+@_raises_database_unavailable
 def get_history_context() -> Optional[Dict[str, Any]]:
     """Honest data-sufficiency context: distinct ticker count + date range of stock_history.
 
-    Returns None if the table is empty or the query fails — never fabricates a value.
+    Returns None if the table is empty — never fabricates a value.
     """
     conn = get_db_connection()
     try:
@@ -121,9 +122,6 @@ def get_history_context() -> Optional[Dict[str, Any]]:
             "sample_size": int(row["n"]),
             "date_range": {"start": row["min_date"], "end": row["max_date"]},
         }
-    except Exception as e:
-        logger.warning("Failed to compute history context", extra={"error": str(e)})
-        return None
     finally:
         conn.close()
 
