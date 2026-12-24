@@ -4,8 +4,29 @@ Base URL: `http://localhost:8000` (dev) / your production host
 
 All responses are JSON. Errors follow the shape:
 ```json
-{ "status": "error", "message": "...", "path": "/api/..." }
+{ "status": "error", "message": "..." }
 ```
+
+A `500` and a `503` also carry `"path": "/api/..."`. A `503` has the message `"Database unavailable"`: the
+database could not be read, which says nothing about whether the requested stock exists. When a parameter
+has the wrong type or is out of range, the `422` carries a list instead of a message:
+
+```json
+{ "status": "error", "detail": [ { "loc": ["query", "days"], "msg": "...", "type": "..." } ] }
+```
+
+A `429` carries `{ "error": "Rate limit exceeded: ..." }`.
+
+**`null` means "not known".** An indicator, score or probability that was never stored or cannot be computed is
+`null`, not a neutral default such as an RSI of 50. The exceptions are described at `GET /api/market_status` and
+`GET /api/v4/meta`.
+
+**Header for requests that write or are expensive:** `X-Requested-With: XMLHttpRequest`. Without it the
+endpoints that name it answer `403`.
+
+**Percentages.** `ai_prob` of the candidates and `ai_probability` of `/api/v4/stock/{ticker}` are percent
+(0–100). `ai_prob` of `/api/v4/meta` and `ai_probability` of `/api/top_picks`, `/api/smart_scan` and
+`/api/stock/{ticker}` are fractions (0–1).
 
 ---
 
@@ -15,17 +36,22 @@ All responses are JSON. Errors follow the shape:
 Serve frontend `index.html`. Falls back through 4 candidate paths.
 
 ### `GET /api/health`
-Returns system health and sync status.
+Returns the system health.
 
 **Response:**
 ```json
 {
   "status": "ok",
-  "db_connected": true,
-  "last_sync": "2026-03-19T08:00:00",
-  "model_version": "v4.20260319_0800"
+  "timestamp": "2026-03-19T08:00:00.123456",
+  "db": "connected",
+  "model_version": "v4.20260319_0800",
+  "concurrency_workers": 5
 }
 ```
+
+When the database cannot be opened, `status` is `"error"` and `db` is `"disconnected"`; the code stays `200`.
+`model_version` is `"unknown"` when no model is trained. The time of the last sync is in
+`GET /api/sync/status`.
 
 ### `GET /api/init`
 Consolidated startup payload (market + top picks + models + sync status). Use this to avoid waterfall fetches.
@@ -46,19 +72,27 @@ Consolidated startup payload (market + top picks + models + sync status). Use th
 ## Market
 
 ### `GET /api/market_status`
-Current market status (breadth, model version, model health) + 30-day history.
+Current market status (breadth, model version, model health) and its history.
 
 **Response:**
 ```json
 {
-  "status": "open",
   "bull_ratio": 62.0,
+  "market_temp": 48.3,
+  "ai_sentiment": 31.5,
   "breadth_level": "BULLISH",
+  "total_stocks": 1075,
+  "price_date": "2026-03-19",
   "model_version": "v4.20260319_0800",
-  "model_health": { "status": "degraded", "version": "v4.20260319_0800", "message": "..." },
-  "history": [ { "date": "2026-03-19", "bull_ratio": 62.0 } ]
+  "model_health": { "status": "degraded", "reason": "below_baseline", "version": "v4.20260319_0800", "message": "..." },
+  "history": [ { "timestamp": "2026-03-19", "bull_ratio": 62.0, "market_temp": 48.3, "ai_sentiment": 31.5 } ]
 }
 ```
+
+`ai_sentiment` is the average AI probability in percent, `null` when no stock has one. `price_date` is the
+date of the last stored daily bar (`"YYYY-MM-DD"`), `null` without prices. It is not the time at which the
+scores were calculated. Without any stored score `breadth_level` is `UNKNOWN`, and `bull_ratio`, `market_temp` and
+`total_stocks` are `0`.
 
 `breadth_level` is a stable machine token — `BULLISH` (`bull_ratio > 60`), `BEARISH`
 (`< 30`), `NEUTRAL`, or `UNKNOWN` when there is no data. It is **market breadth**: the share
@@ -73,6 +107,8 @@ drawdown or correlation. Display labels live in the frontend (`src/lib/breadth.t
 
 ### `GET /api/transparency`
 What the system actually knows: data coverage, and the active model's evaluation.
+
+**Rate limit:** 10 req/min per IP. Cached for 60 seconds.
 
 **Response:** `data` carries history coverage and the date range. `model` carries `status`
 (`ok` | `degraded` | `unavailable`), `reason` (a machine token for *why* — `zero_power`,
@@ -110,11 +146,14 @@ List all TW stocks, optionally filtered by query.
 ---
 
 ### `GET /api/search`
-Global stock search.
+Search by a part of the code or the name, in the stored stocks and the market list. `%` and `_` are ordinary
+characters.
 
 | Param | Type | Required | Description |
 |-------|------|----------|-------------|
 | `q` | string | Yes | Search term (min 1 char) |
+
+**Response:** Array of `{ ticker, name }`.
 
 ---
 
@@ -126,36 +165,65 @@ Top-scoring stocks ranked by composite score or AI probability.
 | `sort` | `score` \| `ai` | `score` | Sort order |
 | `version` | string | `latest` | Model version tag |
 
-**Response:** Array of stock score objects (max 50).
+**Response:** Array (max 50) of
+`{ ticker, name, ai_probability, model_version, last_sync, heuristic_target_price, heuristic_stop_price, score }`,
+where `score` holds `total_score`, `trend_score`, `momentum_score`, `volatility_score`, `last_price` and
+`change_percent`. `ai_probability` is `null` when there is no prediction. The two `heuristic_*` prices are a
+fixed +15% / −5% band around the last price and do not come from the model.
 
 ---
 
 ### `GET /api/stock/{ticker}`
-Legacy stock detail with indicators and analysis.
+Legacy stock detail with a price history and an English analysis. The dashboard uses
+`GET /api/v4/stock/{ticker}`; the four scores of both are the same.
 
 | Path Param | Validation |
 |-----------|-----------|
 | `ticker` | `^[A-Z0-9.\^\-]{1,15}$` |
 
+**Response:** `ticker`, `last_price`, `change_percent`, `updated_at`, `ai_probability`,
+`ai_unavailable_reason` (as below), `heuristic_target_price`, `heuristic_stop_price`, `history` (last 30 bars:
+`date`, `close`, `volume`) and `score` with `total_score`, `trend_score`, `momentum_score`, `volatility_score`,
+`last_price`, `change_percent`, `analysis` (`trend`, `momentum`, `setup`) and `ai_details`.
+
 ---
 
 ### `GET /api/stock/{ticker}/verify`
-Re-fetch and verify stock data from source.
+Download the current price and compare it with the stored one.
 
 | Query Param | Type | Default | Description |
 |------------|------|---------|-------------|
-| `refresh_db` | bool | `false` | Force DB refresh |
+| `refresh_db` | bool | `false` | Also write the downloaded price and change into the stored score |
+
+**Required header with `refresh_db=true`:** `X-Requested-With: XMLHttpRequest`
+
+**Response:** `ticker`, `within_tolerance`, `tolerance_percent` (0.5), `database`, `realtime` and `diff`. `404`
+when no score is stored or nothing could be downloaded.
 
 ---
 
 ### `POST /api/smart_scan`
-Run custom filter criteria against all stocks.
+Check the 100 best-scored stocks against a list of conditions.
 
 **Required header:** `X-Requested-With: XMLHttpRequest`
 
-**Request body:** `["criteria1", "criteria2"]` (JSON array of strings)
+**Request body:** a JSON array with any of these names, for example `["high_ai", "kd_gold"]`:
 
-**Rate limit:** None (POST, single operation)
+| Name | Kind | Holds when |
+|------|------|------------|
+| `high_ai` | filter | the AI probability is at least 60% |
+| `vol_surge` | filter | the volume is at least 1.5 times its 20-day average |
+| `kd_gold` | signal | K crossed above D on the last day, with K below 80 |
+| `macd_bull` | signal | MACD crossed above its signal line on the last day |
+| `sma_cross` | signal | the 20-day average crossed above the 60-day average on the last day |
+
+A stock matches when every given filter holds and, if signals are given, at least one of them. Any other name
+is a `422` whose message lists the allowed ones. An empty array returns all of the 100 that have at least 60 bars.
+
+**Response:** Array of `{ ticker, name, ai_probability, model_version, last_sync, score, price,
+heuristic_target_price, heuristic_stop_price, matches }`.
+
+**Rate limit:** None
 
 ---
 
@@ -164,8 +232,8 @@ Run time-machine simulation over past N days.
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `days` | int | `30` | Look-back window (1–365) |
-| `version` | string | `latest` | Model version tag |
+| `days` | int | `30` | Look-back window in trading days (1–365; a run needs at least 2) |
+| `version` | string | `latest` | Model version. A named version is used itself or the run fails with `no_model`; no other model takes its place |
 | `commission_rate` | float | `0.001425` | Per-side commission (0–0.05) |
 | `tax_rate` | float | `0.003` | Sell-side transaction tax (0–0.05) |
 | `slippage_rate` | float | `0.001` | Per-side slippage (0–0.05) |
@@ -175,16 +243,42 @@ Run time-machine simulation over past N days.
 
 **Rate limit:** 20 req/min per IP
 
+**Candidates:** a fixed random sample of up to 300 stocks (`BACKTEST_CANDIDATE_POOL`) from those with stored
+prices. The same database gives the same sample.
+
+**A run that has no result** is a `200` without `summary` and `top_picks`:
+
+```json
+{
+  "error": "還沒有可用的 AI 模型，回測需要它來挑選股票。請先執行 python backend/train_ai.py 訓練模型。",
+  "error_code": "no_model"
+}
+```
+
+`error` is written for the user. `error_code` is one of:
+
+| `error_code` | Meaning |
+|---|---|
+| `no_model` | no trained model, or the file of the named version is missing or cannot be loaded |
+| `no_stocks` | no stock has stored prices |
+| `no_data` | the stored history is too short for the look-back window |
+| `no_picks` | no candidate reached the AI threshold, or the model could not score any of them |
+| `bad_parameters` | fewer than 2 days, or a malformed version |
+
+When the candidates were looked at, the reply also has `simulated_date`, `candidates_considered` and the
+`excluded_*` counts below.
+
 **Response:** `summary` includes `avg_return`, `avg_net_return` (after friction),
 `win_rate`, `net_win_rate`, `sniper_hit_rate`, `sniper_hits`, `sniper_stops`,
-`profit_factor` and `net_profit_factor` (**`null` when there are no losing trades**),
-Top-level alongside `summary`: `simulated_date` (the run's single entry date — every pick is
-anchored to it), `excluded_no_data_at_as_of`, `excluded_no_price_rows` and
+`profit_factor` and `net_profit_factor` (**`null` when there are no losing trades**).
+Top-level alongside `summary`: `days_ago`, `model_version`, `simulated_date` (the run's single entry
+date — every pick is anchored to it), `candidates_considered` (the size of the sample),
+`candidate_pool_size` (how many of them passed the AI threshold), `excluded_no_data_at_as_of`, `excluded_no_price_rows` and
 `excluded_unscorable` (candidates dropped, so a thin cross-section is visible rather than inferred;
 `excluded_unscorable` counts stocks the model refused to score because a feature could not be
 computed from that window — booking them under the AI threshold would have called a refusal "the
 model said 0%"), and `model_temporal_scope`
-(`in_sample` | `as_of_model` | `unknown`). **`in_sample` means the model scoring the run was trained
+(`in_sample` | `as_of_model`). **`in_sample` means the model scoring the run was trained
 over the window it scored** — the numbers measure recall over data it has already seen, not
 predictive skill. It fails toward `in_sample` when the model's training date cannot be determined.
 
@@ -194,8 +288,66 @@ used to be read off `top_picks[0]` and presented as the whole run's.
 `sharpe_ratio` (unannualized single-period mean ÷ stddev of net returns — not a
 conventional annualized Sharpe; **`null` when that stddev is undefined or exactly zero**,
 i.e. a single pick, or every settled trade landing on the same barrier),
-`avg_max_drawdown`, `worst_drawdown`; plus
-`top_picks[]` and `history[]`.
+`avg_max_drawdown`, `worst_drawdown`; plus `top_picks[]`: `ticker`, `name`, `entry_date`, `entry_price`,
+`current_price`, `ai_prob_at_entry` (0–1), `rise_score_at_entry` (`null` when it could not be computed),
+`actual_return`, `net_return`, `sniper_result` (`HIT` | `STOP` | `PENDING`), `max_gain`, `max_drawdown`,
+`holding_days` and `exit_date`.
+
+---
+
+## Strategies
+
+A strategy is a named set of backtest parameters.
+
+```json
+{
+  "id": 1,
+  "name": "Tight",
+  "params": {
+    "target_gain": 0.08, "stop_loss": 0.04, "holding_days": 10,
+    "commission_rate": 0.001425, "tax_rate": 0.003, "slippage_rate": 0.001, "days_ago": 30
+  },
+  "notes": "窄幅停利停損，快進快出",
+  "created_at": "2026-03-19T08:00:00+00:00",
+  "updated_at": "2026-03-19T08:00:00+00:00"
+}
+```
+
+All seven parameters are required and have the ranges of `GET /api/backtest` (`days_ago` is its `days`).
+Unknown fields are a `422`. An `id` is a whole number up to 9223372036854775807; a larger one is a `422`.
+
+**Rate limit:** 30 req/min per IP, `compare` 5 req/min per IP. **Required header** for `POST`, `PUT` and `DELETE`:
+`X-Requested-With: XMLHttpRequest`
+
+| Endpoint | Body | Response |
+|---|---|---|
+| `GET /api/strategies` | — | Array of strategies |
+| `POST /api/strategies` | `name`, `params`, optional `notes` | The new strategy; `409` when the name exists |
+| `PUT /api/strategies/{id}` | any of `name`, `params` (complete), `notes` | The changed strategy; `404`, `409` |
+| `DELETE /api/strategies/{id}` | — | `{ "ok": true }`; `404` |
+
+### `GET /api/strategies/compare`
+Run the backtest of up to 4 strategies, one after the other, with the active model.
+
+| Param | Type | Required | Validation |
+|-------|------|----------|-----------|
+| `ids` | string | Yes | Comma-separated ids, each once. Max 4 |
+
+**Response:**
+```json
+{
+  "context": { "sample_size": 1075, "date_range": { "start": "2024-03-19", "end": "2026-03-19" } },
+  "results": [
+    { "id": 1, "name": "Tight", "summary": { "...": "as in /api/backtest" }, "model_temporal_scope": "in_sample", "simulated_date": "2026-02-02" },
+    { "id": 2, "name": "Balanced", "summary": null, "error": "...", "error_code": "no_picks", "simulated_date": "2026-02-02" }
+  ]
+}
+```
+
+`context` is `null` without stored prices. A strategy whose backtest has no result has `summary: null` with the
+`error` and `error_code` of `GET /api/backtest`. When its backtest crashed or took more than 30 seconds, `error`
+is the fixed text `"backtest failed for this strategy"` and `error_code` is `null`. The other strategies are
+returned all the same. `404` when an id does not exist.
 
 ---
 
@@ -206,29 +358,38 @@ Primary endpoint: returns ranked stock candidates with scores and AI probability
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `limit` | int | `50` | Max results |
+| `limit` | int | `50` | Max results (1–500) |
 | `sort` | `score` \| `ai` | `score` | Sort order |
-| `version` | string | `latest` | Model version tag |
+| `version` | string | — | Model version whose scores are listed, such as `v4.20260319_0800`. `latest`, an empty value and no value mean the same. A malformed version is a `422`; one without stored scores gives an empty list |
 
 **Rate limit:** 60 req/min per IP
 
-**Response:**
+**Response:** a plain array.
 ```json
-{
-  "candidates": [
-    {
-      "ticker": "2330",
-      "name": "台積電",
-      "total_score": 87.5,
-      "ai_prob": 0.74,
-      "last_price": 1000.0,
-      "change_percent": 1.2
-    }
-  ],
-  "model_version": "v4.20260319_0800",
-  "cached": true
-}
+[
+  {
+    "ticker": "2330",
+    "name": "台積電",
+    "price": 1000.0,
+    "change_percent": 1.2,
+    "rise_score": 87.5,
+    "ai_prob": 74.0,
+    "trend": 40.0,
+    "momentum": 30.0,
+    "volatility": 17.5,
+    "rsi_14": 58.3,
+    "macd_diff": 2.1,
+    "volume_ratio": 1.3,
+    "signals": { "squeeze": false, "golden_cross": true, "volume_spike": false },
+    "updated_at": "2026-03-19 08:00:00.123456"
+  }
+]
 ```
+
+`rsi_14`, `macd_diff` and `volume_ratio` are `null` when that indicator is not stored. `signals` is `null` when
+the stock has no stored indicators at all: `false` would say that they were looked at. `volume_spike` means a
+volume of more than 1.5 times the 20-day average. `golden_cross` is true on every day with K above D and K below
+80, which is a state and not a crossing. `name` is `null` when the market list could not be loaded.
 
 `ai_prob` is **nullable** on every candidate. It is `null` when no probability exists for that
 stock — no model, or a feature the model needs that could not be computed from the loaded window
@@ -256,20 +417,26 @@ V4 stock detail: scores, indicators, signals.
   "updated_at": "2026-03-19T08:00:00",
   "rise_score_breakdown": {
     "total": 87.5,
-    "trend": 70.0,
-    "momentum": 60.0,
-    "volatility": 50.0
+    "trend": 40.0,
+    "momentum": 30.0,
+    "volatility": 17.5
   },
   "ai_probability": 74.0,
   "ai_unavailable_reason": null,
-  "analyst_summary": "Strong Uptrend: Price is consistently above SMA20 & SMA60.",
+  "analyst_summary": "強勢多頭：股價站穩 SMA20 與 SMA60 之上。 動能：RSI 位於多方區間（40–70）。",
   "signals": {
     "squeeze": false,
     "golden_cross": true,
     "volume_spike": false
-  }
+  },
+  "model_health": { "status": "ok", "reason": "ok", "version": "v4.20260319_0800", "message": "" }
 }
 ```
+
+A stored score that is less than 6 hours old is returned as it is; otherwise the scores are computed from the
+stored prices. A score that could not be computed is `null`. `analyst_summary` is Chinese text with one sentence
+per indicator; it says nothing about an indicator that is missing. `model_health` has the fields described at
+`GET /api/transparency`.
 
 `ai_probability` is `null` whenever no prediction was made — never a fake `0.0`, which would be
 indistinguishable from a genuinely low probability.
@@ -287,14 +454,14 @@ not consulted at all. The technical scores are unaffected and still returned.
 
 The reason is `null` when `ai_probability` is present, when the cause is the model rather than the
 data (no model trained, load failure — `model_health` reports those and this field must not
-relabel them as a data problem), and on the cached-DB branch of `/api/v4/stock/{ticker}`, which
-deliberately does not load price history and therefore cannot attribute the cause.
+relabel them as a data problem), and when `/api/v4/stock/{ticker}` returns a stored score, because the stored
+row does not record the cause.
 
 
 ---
 
 ### `GET /api/v4/stock/{ticker}/sparkline`
-Lightweight close-only history for sparklines (last 30 days). No indicator calculations. Cached for 60 seconds.
+Lightweight close-only history for sparklines (last 30 bars). No indicator calculations. Cached for 60 seconds.
 
 | Path Param | Validation |
 |-----------|-----------|
@@ -313,7 +480,7 @@ Lightweight close-only history for sparklines (last 30 days). No indicator calcu
 ---
 
 ### `GET /api/v4/stock/{ticker}/history`
-90-day OHLCV and signal status history for detail page charting. Cached for 60 seconds.
+Closes and signals of the last 90 bars for detail page charting. Cached for 60 seconds.
 
 | Path Param | Validation |
 |-----------|-----------|
@@ -349,9 +516,9 @@ Bulk meta payload for multiple tickers.
   "data": {
     "2330": {
       "total_score": 87.5,
-      "trend_score": 70.0,
-      "momentum_score": 60.0,
-      "volatility_score": 50.0,
+      "trend_score": 40.0,
+      "momentum_score": 30.0,
+      "volatility_score": 17.5,
       "last_price": 1000.0,
       "change_percent": 1.2,
       "ai_prob": 0.74,
@@ -365,11 +532,21 @@ Bulk meta payload for multiple tickers.
       },
       "updated_at": "2026-03-19T08:00:00",
       "model_version": "v4.20260319_0800",
-      "name": "台積電"
+      "name": "台積電",
+      "sparkline": [ { "date": "2026-03-18", "close": 988.0 }, { "date": "2026-03-19", "close": 1000.0 } ]
     }
   }
 }
 ```
+
+The keys of `data` are the tickers as they were asked for. `sparkline` holds the last 30 bars, whatever their
+dates.
+
+- A stock with a stored score but no indicators: `rsi`, `macd_diff` and `rel_vol` are `null` and the three signals
+  are `false`.
+- A stock with indicators but no stored score: the four scores, `last_price` and `change_percent` are `null`.
+- **A ticker with neither** gets zeros, an `rsi` of 50 and a `rel_vol` of 1 (`docs/specs/meta-service-tests.md`
+  AC3). They are not values of this stock. `updated_at: null` identifies such an entry.
 
 ---
 
@@ -391,6 +568,8 @@ List all trained model versions with metrics.
 ]
 ```
 
+A metric that is not a finite number is `null`.
+
 ---
 
 ## Sync
@@ -398,8 +577,34 @@ List all trained model versions with metrics.
 ### `GET /api/sync/status`
 Current sync job status.
 
+**Response:**
+```json
+{
+  "is_syncing": false,
+  "total": 1075,
+  "current": 1075,
+  "failed_count": 12,
+  "current_ticker": "",
+  "last_updated": "2026-03-19T15:10:00",
+  "last_result": "partial",
+  "sync_epoch": 4
+}
+```
+
+`last_result` says how the last sync ended: `"ok"`, `"partial"` (some stocks failed), `"failed"` (nothing was
+updated), or `null` before the first one. `failed_count` keeps its value after the sync ends. `last_updated` is the
+time of the last sync that saved something.
+
 ### `POST /api/sync`
 Trigger a background data sync (non-blocking). Rate limit: 5 req/min per IP.
+
+**Required header:** `X-Requested-With: XMLHttpRequest`
+
+| Query Param | Type | Default | Description |
+|------------|------|---------|-------------|
+| `limit` | int | all | Sync only the first `limit` stocks (1 or more, otherwise `422`) |
+
+**Response:** `{ "message": "Sync started in background" }`, or `{ "message": "Sync already in progress" }`.
 
 ---
 
@@ -410,6 +615,8 @@ Trigger a background data sync (non-blocking). Rate limit: 5 req/min per IP.
 | 200 | Success |
 | 403 | Forbidden (missing required header) |
 | 404 | Not found |
+| 409 | A strategy with this name already exists |
 | 422 | Validation error (invalid ticker, out-of-range param) |
 | 429 | Rate limit exceeded |
 | 500 | Internal server error (details logged server-side, not returned) |
+| 503 | Database unavailable |

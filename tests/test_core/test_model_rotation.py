@@ -17,7 +17,7 @@ import tempfile
 import shutil
 from unittest.mock import patch
 from core.ai.common import profit_factor_sort_key, MAX_SAVED_MODELS
-from core.ai.common import BENCHMARK_WINDOW, CURRENT_SETTLEMENT
+from core.ai.common import BENCHMARK_POOL, BENCHMARK_WINDOW, CURRENT_SETTLEMENT
 
 
 # ---------------------------------------------------------------------------
@@ -72,7 +72,7 @@ def _make_history(entries, settlement=CURRENT_SETTLEMENT):
             'version': f'v4.{ts}',
             'backtest_30d': (
                 {'profit_factor': pf, 'settlement': settlement,
-                 'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1]}
+                 'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1], 'pool': BENCHMARK_POOL}
                 if settlement else {'profit_factor': pf}
             ),
         }
@@ -138,7 +138,7 @@ def test_rotation_keeps_highest_profit_factor(tmp_path):
     current_ts = 'ts7'
     history.append({'timestamp': current_ts, 'version': f'v4.{current_ts}',
                 'backtest_30d': {'profit_factor': 4.0, 'settlement': CURRENT_SETTLEMENT,
-                                 'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1]}})
+                                 'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1], 'pool': BENCHMARK_POOL}})
 
     remaining = _run_rotation(tmpdir, history, current_ts)
 
@@ -193,7 +193,7 @@ def test_rotation_protects_none_pf_models_instead_of_culling_them(tmp_path):
     current_ts = 'ts7'
     history.append({'timestamp': current_ts, 'version': f'v4.{current_ts}',
                 'backtest_30d': {'profit_factor': 3.0, 'settlement': CURRENT_SETTLEMENT,
-                                 'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1]}})
+                                 'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1], 'pool': BENCHMARK_POOL}})
 
     remaining = _run_rotation(tmpdir, history, current_ts)
 
@@ -221,7 +221,7 @@ def test_rotation_never_deletes_an_entry_measured_with_a_different_ruler(tmp_pat
     current_ts = 'ts6'
     history.append({'timestamp': current_ts, 'version': f'v4.{current_ts}',
                     'backtest_30d': {'profit_factor': 2.5, 'settlement': CURRENT_SETTLEMENT,
-                                     'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1]}})
+                                     'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1], 'pool': BENCHMARK_POOL}})
 
     remaining = _run_rotation(tmpdir, history, current_ts)
 
@@ -318,7 +318,7 @@ def test_is_rankable_requires_a_matching_marker_and_a_finite_number():
     from core.ai.common import CURRENT_SETTLEMENT, is_rankable
 
     ok = {'backtest_30d': {'profit_factor': 1.5, 'settlement': CURRENT_SETTLEMENT,
-                          'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1]}}
+                          'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1], 'pool': BENCHMARK_POOL}}
     assert is_rankable(ok)
 
     # Pre-2026-09-02: no marker at all.
@@ -328,14 +328,18 @@ def test_is_rankable_requires_a_matching_marker_and_a_finite_number():
     # Right marker, different window. PRED_DAYS is env-configurable, so this is reachable with
     # no code change at all -- the window is part of the ruler, not decoration.
     assert not is_rankable({'backtest_30d': {'profit_factor': 1.5, 'settlement': CURRENT_SETTLEMENT,
-                                            'days_ago': 99, 'holding_days': BENCHMARK_WINDOW[1]}})
+                                            'days_ago': 99, 'holding_days': BENCHMARK_WINDOW[1], 'pool': BENCHMARK_POOL}})
     # Marker present, window not recorded at all.
     assert not is_rankable({'backtest_30d': {'profit_factor': 1.5, 'settlement': CURRENT_SETTLEMENT}})
+    # Right marker and window, but candidates drawn from the whole market list (before 2026-12-24).
+    assert not is_rankable({'backtest_30d': {'profit_factor': 1.5, 'settlement': CURRENT_SETTLEMENT,
+                                            'days_ago': BENCHMARK_WINDOW[0],
+                                            'holding_days': BENCHMARK_WINDOW[1]}})
     # Undefined or unusable numbers. json.loads accepts bare NaN/Infinity, so both are reachable
     # from a hand-edited history file.
     for pf in (None, float('nan'), float('inf'), 'abc', True):
         assert not is_rankable({'backtest_30d': {'profit_factor': pf, 'settlement': CURRENT_SETTLEMENT,
-                                       'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1]}}), pf
+                                       'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1], 'pool': BENCHMARK_POOL}}), pf
     # No backtest block at all.
     assert not is_rankable({})
 
@@ -349,10 +353,10 @@ def test_select_for_deletion_never_returns_an_unrankable_entry():
     S = CURRENT_SETTLEMENT
     history = [
         {'version': 'pre_fix', 'backtest_30d': {'profit_factor': 0.1}},
-        {'version': 'flawless', 'backtest_30d': {'profit_factor': None, 'settlement': S, 'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1], 'status': 'no_losing_trades'}},
-        {'version': 'crashed', 'backtest_30d': {'profit_factor': None, 'settlement': S, 'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1], 'status': 'failed'}},
-        {'version': 'best', 'backtest_30d': {'profit_factor': 2.0, 'settlement': S, 'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1]}},
-        {'version': 'worst_comparable', 'backtest_30d': {'profit_factor': 0.2, 'settlement': S, 'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1]}},
+        {'version': 'flawless', 'backtest_30d': {'profit_factor': None, 'settlement': S, 'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1], 'pool': BENCHMARK_POOL, 'status': 'no_losing_trades'}},
+        {'version': 'crashed', 'backtest_30d': {'profit_factor': None, 'settlement': S, 'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1], 'pool': BENCHMARK_POOL, 'status': 'failed'}},
+        {'version': 'best', 'backtest_30d': {'profit_factor': 2.0, 'settlement': S, 'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1], 'pool': BENCHMARK_POOL}},
+        {'version': 'worst_comparable', 'backtest_30d': {'profit_factor': 0.2, 'settlement': S, 'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1], 'pool': BENCHMARK_POOL}},
     ]
 
     to_delete, protected = select_for_deletion(history, keep=1)
@@ -370,9 +374,9 @@ def test_freshly_trained_model_is_never_selected_even_if_it_ranks_last():
 
     S = CURRENT_SETTLEMENT
     history = [
-        {'version': 'v_new', 'backtest_30d': {'profit_factor': 0.01, 'settlement': S, 'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1]}},
-        {'version': 'v_a', 'backtest_30d': {'profit_factor': 3.0, 'settlement': S, 'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1]}},
-        {'version': 'v_b', 'backtest_30d': {'profit_factor': 2.0, 'settlement': S, 'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1]}},
+        {'version': 'v_new', 'backtest_30d': {'profit_factor': 0.01, 'settlement': S, 'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1], 'pool': BENCHMARK_POOL}},
+        {'version': 'v_a', 'backtest_30d': {'profit_factor': 3.0, 'settlement': S, 'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1], 'pool': BENCHMARK_POOL}},
+        {'version': 'v_b', 'backtest_30d': {'profit_factor': 2.0, 'settlement': S, 'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1], 'pool': BENCHMARK_POOL}},
     ]
 
     to_delete, _ = select_for_deletion(history, keep=1, protected_versions={'v_new'})
@@ -393,7 +397,7 @@ def test_benchmark_records_that_it_is_in_sample_rather_than_claiming_otherwise(t
     """
     import backend.backtest as bt
     from core.ai import trainer as t
-    from core.ai.common import BENCHMARK_WINDOW, FEATURE_COLS
+    from core.ai.common import BENCHMARK_POOL, BENCHMARK_WINDOW, FEATURE_COLS
 
     calls = []
 
@@ -423,6 +427,7 @@ def test_benchmark_records_that_it_is_in_sample_rather_than_claiming_otherwise(t
     # And the entry says plainly that the score is in-sample.
     assert entry["in_sample"] is True
     assert entry["settlement"] == CURRENT_SETTLEMENT
+    assert entry["pool"] == BENCHMARK_POOL
     assert entry["status"] == "ok"
 
 
@@ -459,7 +464,7 @@ def test_a_shared_timestamp_never_takes_a_protected_file_with_it():
     """Timestamps are minute-resolution (`%Y%m%d_%H%M`), so two history entries can name the SAME
     .pkl. Deleting on a rankable entry's behalf must not remove a protected entry's file -- the
     mapping from entries to filenames is where protection leaks if nobody looks."""
-    from core.ai.common import BENCHMARK_WINDOW, CURRENT_SETTLEMENT, timestamps_to_delete
+    from core.ai.common import BENCHMARK_POOL, BENCHMARK_WINDOW, CURRENT_SETTLEMENT, timestamps_to_delete
 
     shared = '20260601_1200'
     history = [
@@ -468,10 +473,10 @@ def test_a_shared_timestamp_never_takes_a_protected_file_with_it():
         # ...but it shares a file with this comparable, worst-ranked entry.
         {'version': 'v4.weak', 'timestamp': shared,
          'backtest_30d': {'profit_factor': 0.2, 'settlement': CURRENT_SETTLEMENT,
-                          'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1]}},
+                          'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1], 'pool': BENCHMARK_POOL}},
         {'version': 'v4.good', 'timestamp': '20260602_1200',
          'backtest_30d': {'profit_factor': 3.0, 'settlement': CURRENT_SETTLEMENT,
-                          'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1]}},
+                          'days_ago': BENCHMARK_WINDOW[0], 'holding_days': BENCHMARK_WINDOW[1], 'pool': BENCHMARK_POOL}},
     ]
 
     stamps = timestamps_to_delete(history, keep=1, fresh_timestamp='20260603_1200')
@@ -486,13 +491,13 @@ def test_deletion_is_an_allow_list_not_everything_not_kept():
     """`history` is truncated to the last 50 entries. Under the old glob-and-keep shape a
     protected file eventually fell out of the keep-set and was removed with no comparability
     check and no log line -- the protection expired silently around night 52."""
-    from core.ai.common import BENCHMARK_WINDOW, CURRENT_SETTLEMENT, timestamps_to_delete
+    from core.ai.common import BENCHMARK_POOL, BENCHMARK_WINDOW, CURRENT_SETTLEMENT, timestamps_to_delete
 
     def entry(v, pf):
         return {'version': f'v4.{v}', 'timestamp': v,
                 'backtest_30d': {'profit_factor': pf, 'settlement': CURRENT_SETTLEMENT,
                                  'days_ago': BENCHMARK_WINDOW[0],
-                                 'holding_days': BENCHMARK_WINDOW[1]}}
+                                 'holding_days': BENCHMARK_WINDOW[1], 'pool': BENCHMARK_POOL}}
 
     history = [entry(f'ts{i}', float(i)) for i in range(10)]
     stamps = timestamps_to_delete(history, keep=5, fresh_timestamp='ts9')

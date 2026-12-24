@@ -17,6 +17,17 @@ def safe_float(value, default=0.0):
     except (ValueError, TypeError):
         return default
 
+def finite_or_none(value, digits=None):
+    """A finite float (rounded to `digits`), or None. Unlike safe_float it has no default that could
+    pass for a real number."""
+    try:
+        f = float(value)
+    except (ValueError, TypeError):
+        return None
+    if not math.isfinite(f):
+        return None
+    return f if digits is None else round(f, digits)
+
 def to_ai_percent(value):
     """Convert a stored 0-1 AI probability to a 0-100 percent, preserving None.
 

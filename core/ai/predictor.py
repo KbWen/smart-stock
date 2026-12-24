@@ -140,13 +140,24 @@ def get_model_version() -> str:
         return _current_model_version
 
 
+def _without_non_finite(value):
+    """NaN and Infinity as None. json.load accepts them, but no JSON reply can carry them."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {k: _without_non_finite(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_without_non_finite(v) for v in value]
+    return value
+
+
 def list_available_models():
     """Returns a list of all trained model versions found in the history log."""
     history_path = os.path.join(os.path.dirname(MODEL_PATH), "models_history.json")
     if os.path.exists(history_path):
         try:
             with open(history_path, 'r') as f:
-                return json.load(f)
+                return _without_non_finite(json.load(f))
         except Exception:
             return []
     return []
@@ -303,53 +314,87 @@ def _ticker_of(df) -> str:
     return "<unknown ticker>"
 
 
+def _load_model(path: str):
+    """The model stored at `path`, from the LRU cache or from disk. None when it cannot be used."""
+    model_data_all = _cache_get(path)
+    if model_data_all is not None:
+        return model_data_all
+    try:
+        # Read bytes once; reuse for checksum + optional HMAC + load (no double I/O)
+        model_bytes = open(path, 'rb').read()
+        if not _verify_checksum(path, model_bytes):
+            return None  # SHA256 mismatch — refuse to load
+        if not _verify_hmac(path, model_bytes):
+            return None  # HMAC mismatch — refuse to load
+        model_data_all = joblib.load(io.BytesIO(model_bytes))
+        _cache_put(path, model_data_all)
+        return model_data_all
+    except FileNotFoundError:
+        return None  # model not found or not yet trained
+    except Exception as exc:
+        logger.warning("Failed to load model from %s: %s", path, exc)
+        return None
+
+
+def _version_in(model_data_all) -> Optional[str]:
+    """The version a model file says it is, or None for a file from before versions were recorded."""
+    return model_data_all.get('version') if isinstance(model_data_all, dict) else None
+
+
+def _load_requested_model(version: Optional[str]):
+    """The model for `version`; no version or "latest" means the active one.
+
+    A version asked for by name is never replaced by another model: when neither its own file nor the
+    active file holds it, the result is None.
+    """
+    if not version or version == "latest":
+        return _load_model(MODEL_PATH)
+    if not validate_version_string(version):
+        logger.warning("Rejected invalid version string: %r", version)
+        return None
+
+    # Extract timestamp: supports 'v4.20260213_2240' → '20260213_2240'
+    ts = version.split('.')[-1]
+    name_part = os.path.splitext(os.path.basename(MODEL_PATH))[0]
+    versioned_path = os.path.join(os.path.dirname(MODEL_PATH), f"{name_part}_{ts}.pkl")
+    if os.path.exists(versioned_path):
+        model_data_all = _load_model(versioned_path)
+        # The file name carries only the timestamp, so v3 and v4 of one minute share it.
+        if model_data_all is not None and _version_in(model_data_all) in (None, version):
+            return model_data_all
+    # The active file is a copy of one version; it may be the only copy left of the one asked for.
+    active = _load_model(MODEL_PATH)
+    if active is not None and _version_in(active) == version:
+        return active
+    logger.warning("Model version %s is not available (looked for %s)", version, versioned_path)
+    return None
+
+
+def is_model_available(version: Optional[str] = None) -> bool:
+    """Whether predict_prob(version=...) has a model to ask."""
+    return _load_requested_model(version) is not None
+
+
 def predict_prob(df, version: Optional[str] = None):
     """
     Predicts buy probability. Supports specific version loading with caching.
-    Thread-safe: model version is updated via _set_model_version (lock-protected).
+    Thread-safe: the active version is updated via _set_model_version (lock-protected), and only by a
+    prediction with the active model.
     """
-    # 1. Determine Path
-    target_path = MODEL_PATH
-    if version and version != "latest":
-        if not validate_version_string(version):
-            logger.warning("Rejected invalid version string: %r", version)
-            return None
-        # Extract timestamp: supports 'v4.20260213_2240' → '20260213_2240'
-        ts = version.split('.')[-1]
-        base_dir = os.path.dirname(MODEL_PATH)
-        name_part = os.path.splitext(os.path.basename(MODEL_PATH))[0]
-
-        versioned_filename = f"{name_part}_{ts}.pkl"
-        target_path = os.path.join(base_dir, versioned_filename)
-
-        if not os.path.exists(target_path):
-            logger.warning("Version %s not found at %s. Falling back to default.", version, target_path)
-            target_path = MODEL_PATH
-
-    # 2. Load Model (with LRU Cache)
-    model_data_all = _cache_get(target_path)
+    # 1. Load Model (with LRU Cache)
+    model_data_all = _load_requested_model(version)
     if model_data_all is None:
-        try:
-            # Read bytes once; reuse for checksum + optional HMAC + load (no double I/O)
-            model_bytes = open(target_path, 'rb').read()
-            if not _verify_checksum(target_path, model_bytes):
-                return None  # SHA256 mismatch — refuse to load
-            if not _verify_hmac(target_path, model_bytes):
-                return None  # HMAC mismatch — refuse to load
-            model_data_all = joblib.load(io.BytesIO(model_bytes))
-            _cache_put(target_path, model_data_all)
-        except FileNotFoundError:
-            return None  # model not found or not yet trained
-        except Exception as exc:
-            logger.warning("Failed to load model from %s: %s", target_path, exc)
-            return None
+        return None
+    is_active_model = not version or version == "latest"
 
-    # 3. Extract Model components + update version (thread-safe)
+    # 2. Extract Model components + update version (thread-safe)
     if isinstance(model_data_all, dict) and 'ensemble' in model_data_all:
-        _set_model_version(model_data_all.get('version', 'unknown'))
+        if is_active_model:
+            _set_model_version(model_data_all.get('version', 'unknown'))
         model_data = model_data_all['ensemble']
     else:
-        _set_model_version("legacy")
+        if is_active_model:
+            _set_model_version("legacy")
         model_data = model_data_all
 
     if df.empty or len(df) < MIN_PREDICT_ROWS:

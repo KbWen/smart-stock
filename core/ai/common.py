@@ -66,12 +66,17 @@ CURRENT_SETTLEMENT = "achievable_fill"
 # env-configurable so this is reachable without any code change.
 BENCHMARK_WINDOW = (30, 20)
 
+# Where the benchmark backtest draws its candidates from. Entries without this key drew them from the
+# whole market list, so on a partly synced database they were measured on a handful of stocks. The
+# same model gets another profit factor from another pool.
+BENCHMARK_POOL = "stored_prices"
+
 
 def is_rankable(h: dict, settlement: str = CURRENT_SETTLEMENT, window=BENCHMARK_WINDOW) -> bool:
     """True when this entry's profit factor may be compared with others'.
 
-    Requires a matching settlement marker AND a finite profit factor. An entry that fails either
-    test is NOT ranked last -- it is protected from automatic deletion. Sorting an unknown to the
+    Requires a matching settlement marker, window and pool AND a finite profit factor. An entry that
+    fails any test is NOT ranked last -- it is protected from automatic deletion. Sorting an unknown to the
     bottom is a silent decision to delete it, and the two things `profit_factor: None` used to mean
     (a flawless backtest with no losing trades, and a backtest that raised) are both unknowns, not
     failures.
@@ -90,6 +95,8 @@ def is_rankable(h: dict, settlement: str = CURRENT_SETTLEMENT, window=BENCHMARK_
     # (core/config.py), so two runs can carry the same settlement marker and still be measured
     # over different spans. Require the window to be recorded AND to match the current one.
     if (bt.get('days_ago'), bt.get('holding_days')) != window:
+        return False
+    if bt.get('pool') != BENCHMARK_POOL:
         return False
     pf = bt.get('profit_factor')
     if pf is None or isinstance(pf, bool):

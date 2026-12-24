@@ -11,7 +11,46 @@ from backend.repositories.stock_repo import StockRepository
 from backend.repositories.system_repo import SystemRepository
 from core.ai import get_model_health, predict_prob, get_model_version
 from core.ai.common import MIN_FEATURE_ROWS
-from core.utils import safe_float, to_ai_percent
+from core.utils import finite_or_none, safe_float, to_ai_percent
+
+
+def technical_summary(price: Any, indicators: Any, squeeze: bool, volume_spike: bool) -> str:
+    """The technical summary: one true sentence per indicator, and none about a missing one.
+
+    `indicators` is the stored row or the last row of a computed frame. The stored row holds 0 for a
+    value that could not be computed; an average of 0 is therefore as missing as None.
+    """
+    price = finite_or_none(price)
+    sma_20 = finite_or_none(indicators.get("sma_20"))
+    sma_60 = finite_or_none(indicators.get("sma_60"))
+    rsi = finite_or_none(indicators.get("rsi"))
+
+    sentences = []
+    if price and sma_20 and sma_60:
+        if price > sma_20:
+            if sma_20 > sma_60:
+                sentences.append("強勢多頭：股價站穩 SMA20 與 SMA60 之上。")
+            else:
+                sentences.append("回穩：股價於 SMA20 上方蓄積動能。")
+        elif price < sma_20 and price < sma_60:
+            sentences.append("弱勢：股價位於 SMA20 與 SMA60 之下。")
+        elif sma_60 < price < sma_20:
+            sentences.append("整理：股價位於 SMA20 與 SMA60 之間。")
+    if rsi is not None:
+        if 40 <= rsi <= 70:
+            sentences.append("動能：RSI 位於多方區間（40–70）。")
+        elif rsi > 80:
+            sentences.append("過熱：RSI 顯示超買。")
+    if squeeze:
+        sentences.append("壓縮警示：偵測到低波動，醞釀較大行情。")
+    elif volume_spike:
+        sentences.append("爆量：偵測到大量交易。")
+
+    if sentences:
+        return " ".join(sentences)
+    if rsi is None:
+        return "技術指標資料不足，無法產生摘要。"
+    return "目前為中性盤整，留意進場訊號。"
 
 
 class V4StockDetailService:
@@ -61,6 +100,19 @@ class V4StockDetailService:
             return datetime.fromisoformat(raw)
         except ValueError:
             return None
+
+    @classmethod
+    def has_fresh_score(cls, db_score: Optional[dict[str, Any]]) -> bool:
+        """Whether the stored score is recent enough to be shown instead of a recomputed one."""
+        updated_at = cls._parse_db_datetime(db_score.get("updated_at")) if db_score else None
+        return updated_at is not None and datetime.now() - updated_at < timedelta(hours=6)
+
+    def _indicators_from_history(self, ticker: str) -> dict[str, Any]:
+        """The indicators of the last stored bar, for a stock with a score but no indicators row."""
+        from core.indicators_v2 import compute_v4_indicators
+
+        df = self.stock_repo.load_price_history(ticker)
+        return {} if df.empty else compute_v4_indicators(df).iloc[-1].to_dict()
 
     def clear_cache(self) -> None:
         with self._cache_lock:
@@ -170,34 +222,14 @@ class V4StockDetailService:
             model_health = {"status": "unavailable", "version": "unknown",
                             "message": "AI 模型健康資訊暫時無法取得。"}
 
-        db_updated_at = self._parse_db_datetime(db_score.get("updated_at")) if db_score else None
-        if db_score and db_updated_at and datetime.now() - db_updated_at < timedelta(hours=6):
-            price = safe_float(db_score.get("last_price", 0))
+        if self.has_fresh_score(db_score):
+            if not cached_indicators:
+                cached_indicators = self._indicators_from_history(ticker)
+            price = finite_or_none(db_score.get("last_price"))
             ai_prob = db_score.get("ai_probability")  # keep None when unavailable
             squeeze_flag = self._to_bool(cached_indicators.get("is_squeeze"))
             golden_cross_flag = self._to_bool(cached_indicators.get("kd_cross_flag"))
-            rel_vol = safe_float(cached_indicators.get("rel_vol", 1.0))
-            volume_spike_flag = bool(rel_vol > 1.5)
-
-            analyst_text = []
-            # Trend analysis using stored SMA values (mirrors slow-path logic).
-            sma_20 = safe_float(cached_indicators.get("sma_20")) if cached_indicators else 0.0
-            sma_60 = safe_float(cached_indicators.get("sma_60")) if cached_indicators else 0.0
-            if sma_20 and sma_60:
-                if price > sma_20 > sma_60:
-                    analyst_text.append("強勢多頭：股價站穩 SMA20 與 SMA60 之上。")
-                elif sma_20 > sma_60:
-                    analyst_text.append("回穩：股價於 SMA20 上方蓄積動能。")
-            # RSI analysis using stored RSI value.
-            rsi = safe_float(cached_indicators.get("rsi", 50)) if cached_indicators else 50.0
-            if 40 <= rsi <= 70:
-                analyst_text.append("動能：RSI 位於多方區間（40–70）。")
-            elif rsi > 80:
-                analyst_text.append("過熱：RSI 顯示超買。")
-            if squeeze_flag:
-                analyst_text.append("壓縮警示：偵測到低波動，醞釀較大行情。")
-            elif volume_spike_flag:
-                analyst_text.append("爆量：偵測到大量交易。")
+            volume_spike_flag = safe_float(cached_indicators.get("rel_vol")) > 1.5
 
             response = {
                 "ticker": ticker,
@@ -205,17 +237,17 @@ class V4StockDetailService:
                 "price": price,
                 "updated_at": db_score.get("updated_at"),
                 "rise_score_breakdown": {
-                    "total": round(safe_float(db_score.get("total_score", 0)), 1),
-                    "trend": round(safe_float(db_score.get("trend_score", 0)), 1),
-                    "momentum": round(safe_float(db_score.get("momentum_score", 0)), 1),
-                    "volatility": round(safe_float(db_score.get("volatility_score", 0)), 1),
+                    "total": finite_or_none(db_score.get("total_score"), 1),
+                    "trend": finite_or_none(db_score.get("trend_score"), 1),
+                    "momentum": finite_or_none(db_score.get("momentum_score"), 1),
+                    "volatility": finite_or_none(db_score.get("volatility_score"), 1),
                 },
                 "ai_probability": to_ai_percent(ai_prob),
-                # The cached-DB branch deliberately does not load price history (a test
-                # asserts it must not), so the cause of a missing number is unknown here
-                # rather than guessed. It is attributed on the recompute branch below.
+                # This branch does not load the price history of a stock with stored
+                # indicators (a test asserts it must not), so the cause of a missing number
+                # is unknown here rather than guessed. The recompute branch below names it.
                 "ai_unavailable_reason": None,
-                "analyst_summary": " ".join(analyst_text) if analyst_text else "目前為中性盤整，留意進場訊號。",
+                "analyst_summary": technical_summary(price, cached_indicators, squeeze_flag, volume_spike_flag),
                 "signals": {
                     "squeeze": squeeze_flag,
                     "golden_cross": golden_cross_flag,
@@ -252,45 +284,26 @@ class V4StockDetailService:
         if ai_prob is None and len(df) < MIN_FEATURE_ROWS and get_model_version() != "unknown":
             ai_unavailable_reason = "insufficient_history"
 
-        squeeze_flag = self._to_bool(cached_indicators.get("is_squeeze")) if cached_indicators else self._to_bool(latest.get("is_squeeze", False))
-        golden_cross_flag = (
-            self._to_bool(cached_indicators.get("kd_cross_flag"))
-            if cached_indicators
-            else self._to_bool(latest.get("kd_cross_flag", False))
-        )
-        rel_vol = safe_float(cached_indicators.get("rel_vol")) if cached_indicators else safe_float(latest.get("rel_vol", 1.0))
-        volume_spike_flag = bool(rel_vol > 1.5)
-
-        analyst_text = []
-        if latest["trend_alignment"] == 1:
-            analyst_text.append("強勢多頭：股價站穩 SMA20 與 SMA60 之上。")
-        elif latest["sma20_slope"] > 0:
-            analyst_text.append("回穩：股價於 SMA20 上方蓄積動能。")
-
-        if 40 <= latest["rsi"] <= 70:
-            analyst_text.append("動能：RSI 位於多方區間（40–70）。")
-        elif latest["rsi"] > 80:
-            analyst_text.append("過熱：RSI 顯示超買。")
-
-        if squeeze_flag:
-            analyst_text.append("壓縮警示：偵測到低波動，醞釀較大行情。")
-        elif volume_spike_flag:
-            analyst_text.append("爆量：偵測到大量交易。")
+        # All from the same bar as the scores: a stored indicators row can be older than this frame.
+        squeeze_flag = self._to_bool(latest.get("is_squeeze"))
+        golden_cross_flag = self._to_bool(latest.get("kd_cross_flag"))
+        volume_spike_flag = safe_float(latest.get("rel_vol")) > 1.5
+        price = finite_or_none(latest["close"])
 
         response = {
             "ticker": ticker,
             "name": self.stock_repo.get_stock_name(ticker),
-            "price": safe_float(latest["close"]),
+            "price": price,
             "updated_at": db_score.get("updated_at") if db_score else None,
             "rise_score_breakdown": {
-                "total": round(safe_float(latest["total_score_v2"]), 1),
-                "trend": round(safe_float(latest["trend_score_v2"]), 1),
-                "momentum": round(safe_float(latest["momentum_score_v2"]), 1),
-                "volatility": round(safe_float(latest["volatility_score_v2"]), 1),
+                "total": finite_or_none(latest["total_score_v2"], 1),
+                "trend": finite_or_none(latest["trend_score_v2"], 1),
+                "momentum": finite_or_none(latest["momentum_score_v2"], 1),
+                "volatility": finite_or_none(latest["volatility_score_v2"], 1),
             },
             "ai_probability": to_ai_percent(ai_prob),
             "ai_unavailable_reason": ai_unavailable_reason,
-            "analyst_summary": " ".join(analyst_text) if analyst_text else "目前為中性盤整，留意進場訊號。",
+            "analyst_summary": technical_summary(price, latest, squeeze_flag, volume_spike_flag),
             "signals": {
                 "squeeze": squeeze_flag,
                 "golden_cross": golden_cross_flag,

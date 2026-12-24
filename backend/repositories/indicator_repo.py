@@ -1,6 +1,6 @@
 from typing import Any
 
-from core.data import load_indicators_for_tickers, load_indicators_from_db
+from core.data import load_indicators_for_tickers, load_indicators_from_db, standardize_ticker
 
 
 class IndicatorRepository:
@@ -8,4 +8,4 @@ class IndicatorRepository:
         return load_indicators_for_tickers(tickers)
 
     def load_for_ticker(self, ticker: str) -> dict[str, Any]:
-        return load_indicators_from_db(ticker) or {}
+        return load_indicators_from_db(standardize_ticker(ticker)) or {}
