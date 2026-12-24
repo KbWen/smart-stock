@@ -5,10 +5,18 @@ __pycache__/
 .venv/
 env/
 
+# Local settings; may hold secrets such as MODEL_SIGNING_KEY
+.env
+.env.*
+!.env.example
+
 # Data & Models (Local only)
 storage.db
 storage.db-shm
 storage.db-wal
+# Copies that docs/guides/db-operations.md creates (backup, VACUUM INTO, .recover)
+storage*.db*
+recovered.db
 model.pkl
 model_sniper.pkl
 model_sniper_*.pkl
@@ -19,6 +27,10 @@ market_history.json
 models_history.json
 stock_list_cache.json
 tw_stocks_analysis_refined.csv
+
+# Playwright output
+playwright-report/
+test-results/
 
 # IDEs
 .vscode/

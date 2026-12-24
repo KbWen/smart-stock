@@ -51,6 +51,9 @@ Stores the latest calculated technical indicators to speed up scanning.
 | `d_val` | REAL | Stochastic D (9, 3) |
 | `atr` | REAL | Average True Range (14) |
 | `bb_width` | REAL | Bollinger Band Width |
+| `rel_vol` | REAL | Volume divided by its 20-day average |
+| `is_squeeze` | INTEGER | 1 when `bb_width` is in the lowest 20% of the last 60 days |
+| `kd_cross_flag` | INTEGER | 1 when K > D and K < 80 ("KD bullish") |
 | `model_version` | TEXT | Version of the model used |
 | `updated_at` | TIMESTAMP | Last calculation timestamp |
 
@@ -62,9 +65,9 @@ Stores the latest calculated technical indicators to speed up scanning.
 
 - **RSI**: 14-period Relative Strength Index. >75 Overbought, <25 Oversold.
 - **MACD**: EMA(12) - EMA(26). Bullish when MACD > Signal.
-- **KD**: Stochastic Oscillator (9,3,3). Golden Cross when K > D.
+- **KD**: Stochastic Oscillator (9,3,3). "KD bullish" (KD 偏多, `kd_cross_flag`) on every day with K > D and K < 80: a state, not a crossing.
 - **Bollinger Bands**: 20-period SMA +/- 2 STD.
-  - `bb_width`: (Upper - Lower) / SMA. < 0.10 indicates Squeeze.
+  - `bb_width`: (Upper - Lower) / SMA. Squeeze when it is in the lowest 20% of the last 60 days.
   - `bb_percent`: Position within bands (0=Lower, 1=Upper).
 - **ATR**: 14-period Average True Range. Volatility measure.
 - **Vol MA**: 20-period Volume Moving Average.
@@ -74,17 +77,17 @@ Stores the latest calculated technical indicators to speed up scanning.
 A heuristic score combining three factors:
 
 1. **Trend (40pts)**
-    - Price > SMA20 > SMA60 (+40)
-    - Price > SMA20 only (+20)
+    - Price > SMA20 > SMA60 (+20)
+    - SMA20 Sloping Up (+10)
     - SMA60 Sloping Up (+10)
 2. **Momentum (30pts)**
-    - RSI 55-75 (+15), RSI > 80 (-10)
-    - MACD Bullish (+10)
-    - KD Golden Cross (+15/+5)
+    - RSI 40-70 (+15), RSI 70-80 (+7)
+    - MACD above its signal line (+5)
+    - KD bullish (+10)
 3. **Volatility (30pts)**
-    - Volume > 1.5x MA20 (+15)
-    - BB Squeeze (<0.10) (+10)
-    - BB Support Bounce (+10)
+    - BB Width in the lowest 20% of the last 60 days (+15)
+    - Volume > 1.5x MA20 (+10)
+    - Price in the lowest 30% of the bands (+5)
 
 ---
 

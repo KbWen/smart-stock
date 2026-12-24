@@ -1,13 +1,16 @@
 import sqlite3
 import numpy as np
 import os
+import sys
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DB_PATH = os.path.join(BASE_DIR, "storage.db")
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from core import config
 
 def blob_to_float(blob):
+    """The stored number, or None for a value that is missing or cannot be read."""
     if blob is None:
-        return 0.0
+        return None
     if not isinstance(blob, bytes):
         return float(blob)
     try:
@@ -17,14 +20,14 @@ def blob_to_float(blob):
             return float(np.frombuffer(blob, dtype=np.float32)[0])
     except Exception:
         pass
-    return 0.0
+    return None
 
 def migrate_db():
-    if not os.path.exists(DB_PATH):
-        print(f"Database not found at {DB_PATH}")
+    if not os.path.exists(config.DB_PATH):
+        print(f"Database not found at {config.DB_PATH}")
         return
 
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(config.DB_PATH)
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
 
@@ -47,7 +50,7 @@ def migrate_db():
         cursor.execute('''
             UPDATE stock_scores 
             SET total_score=?, trend_score=?, momentum_score=?, volatility_score=?, last_price=?, change_percent=?, ai_probability=?
-            WHERE ticker=? AND model_version=?
+            WHERE ticker=? AND model_version IS ?
         ''', (
             updates['total_score'], updates['trend_score'], updates['momentum_score'],
             updates['volatility_score'], updates['last_price'], updates['change_percent'],

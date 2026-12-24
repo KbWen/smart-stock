@@ -80,7 +80,7 @@ graph TD
     * Market data (OHLCV) is fetched for both TWSE (.TW) and TPEX/OTC (.TWO) stocks using a cached suffix mapper and defensive suffix-alternating retry logic, then stored in `storage.db`.
     * **Accelerated alternative**: `scripts/fast_backfill.py` (via `core/bulk_history.py`) backfills the whole universe from official TWSE/TPEX per-day bulk endpoints — far fewer calls than the per-stock yfinance crawl. Those prices are **raw** (not dividend-adjusted), so keep a DB to one source.
 2. **Processing**:
-    * `recalculate.py` runs immediately after sync.
+    * `daily_run` retrains the model after the sync (`backend/train_ai.py`), then runs `recalculate.py`.
     * It computes V2 Indicators and V2 Rise Scores for all stocks.
     * Results are **persisted** to the `stock_scores` table to ensure <100ms API response.
 3. **Consumption**:
