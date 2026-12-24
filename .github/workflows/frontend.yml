@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [ master ]
 
+permissions:
+  contents: read
+
 jobs:
   frontend:
     runs-on: ubuntu-latest
@@ -14,10 +17,10 @@ jobs:
         working-directory: frontend/v4
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Set up Node.js 20
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@v7
       with:
         node-version: "20"
         cache: "npm"
@@ -26,8 +29,14 @@ jobs:
     - name: Install dependencies
       run: npm ci
 
+    - name: Lint
+      run: npx eslint .
+
     - name: Run unit tests
       run: npm run test:unit -- run
 
     - name: Production build
       run: npm run build
+
+    - name: Dependency vulnerability scan
+      run: npm audit --audit-level=high

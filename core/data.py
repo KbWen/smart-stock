@@ -7,21 +7,47 @@ import time
 import json
 try:
     import twstock
-except Exception:  # optional dependency used only for ticker universe refresh
+    _twstock_import_error = None
+except Exception as e:  # optional dependency used only for ticker universe refresh
     twstock = None
+    _twstock_import_error = repr(e)
 try:
     from core import universe_source as _universe_source
 except Exception:  # keep data layer importable even if live-source deps are missing
     _universe_source = None
 from typing import List, Optional, Dict, Any
 from datetime import datetime, timedelta
-from functools import lru_cache
+from functools import lru_cache, wraps
 from threading import Lock
+from zoneinfo import ZoneInfo
 from core import config
 from core.utils import safe_float
 from core.logger import setup_logger
 
 logger = setup_logger(__name__)
+
+if twstock is None:
+    logger.warning(
+        "twstock cannot be imported (%s): without the live list there are no stock names and no OTC suffixes.",
+        _twstock_import_error,
+    )
+
+
+class DatabaseUnavailable(Exception):
+    """The database could not be read: not the same as a row that is not there."""
+
+
+def _raises_database_unavailable(func):
+    """Log a database error in ``func`` and raise it as DatabaseUnavailable."""
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except (sqlite3.Error, pd.errors.DatabaseError) as e:
+            logger.error("Database error in %s: %s", func.__name__, e)
+            raise DatabaseUnavailable(f"{func.__name__}: {e}") from e
+    return wrapper
+
 
 _DB_INIT_LOCK = Lock()
 _DB_READY = False
@@ -32,21 +58,21 @@ _ticker_suffix_lock = Lock()
 
 def get_ticker_suffix(ticker: str) -> str:
     """Returns '.TWO' for TPEX/OTC stocks, '.TW' for TWSE/Listed stocks."""
-    code = standardize_ticker(ticker)
+    code = standardize_ticker(ticker).upper()
     import re
-    if not re.match(r'^\d+$', code):
+    # Bond and leveraged ETFs and preferred shares end in a letter (00679B, 00631L, 2881A).
+    if not re.match(r'^\d+[A-Z]?$', code):
         return ""
+    with _tw_stocks_cache_lock:
+        market = (_tw_stocks_cache.get("market_map") or {}).get(code)
+    if market in ('上市', '上櫃'):
+        return ".TWO" if market == '上櫃' else ".TW"
     global _ticker_suffix_map
     with _ticker_suffix_lock:
-        if not _ticker_suffix_map and twstock is not None:
-            try:
-                _ticker_suffix_map = {
-                    c: (".TWO" if info.market == '上櫃' else ".TW")
-                    for c, info in twstock.codes.items()
-                    if info.type == '股票'
-                }
-            except Exception:
-                pass
+        if not _ticker_suffix_map:
+            _ticker_suffix_map = {
+                s["code"]: (".TWO" if s["market"] == '上櫃' else ".TW") for s in _twstock_universe()
+            }
         return _ticker_suffix_map.get(code, ".TW")
 
 
@@ -72,15 +98,17 @@ def ensure_db_initialized():
         _DB_READY = True
         _DB_READY_PATH = db_path
 
+@_raises_database_unavailable
 def get_db_connection():
     ensure_db_initialized()
     return _create_db_connection()
 
 
+@_raises_database_unavailable
 def get_history_context() -> Optional[Dict[str, Any]]:
     """Honest data-sufficiency context: distinct ticker count + date range of stock_history.
 
-    Returns None if the table is empty or the query fails — never fabricates a value.
+    Returns None if the table is empty — never fabricates a value.
     """
     conn = get_db_connection()
     try:
@@ -94,9 +122,6 @@ def get_history_context() -> Optional[Dict[str, Any]]:
             "sample_size": int(row["n"]),
             "date_range": {"start": row["min_date"], "end": row["max_date"]},
         }
-    except Exception as e:
-        logger.warning("Failed to compute history context", extra={"error": str(e)})
-        return None
     finally:
         conn.close()
 
@@ -189,6 +214,16 @@ def init_db():
         )
     ''')
     
+    # When each stock's newest bar was downloaded, and how many days that download covered (NULL:
+    # not known). A bar of the current day changes until the session closes.
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS stock_price_fetches (
+            ticker TEXT PRIMARY KEY,
+            days INTEGER,
+            fetched_at TIMESTAMP
+        )
+    ''')
+
     # Migration: Check if columns exist
     try:
         cursor.execute("SELECT ai_probability FROM stock_scores LIMIT 1")
@@ -234,9 +269,14 @@ def init_db():
     conn.commit()
     conn.close()
 
+@_raises_database_unavailable
 def save_indicators_to_db(ticker, df, **kwargs):
-    """Saves the last row of indicators to DB for fast scanning."""
+    """Saves the last row of indicators to DB for fast scanning.
+
+    An indicator that could not be computed is stored as NULL, never as 0.
+    """
     if df.empty: return
+    ticker = standardize_ticker(ticker)
     last = df.iloc[-1]
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -247,26 +287,26 @@ def save_indicators_to_db(ticker, df, **kwargs):
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ''', (
             ticker, 
-            safe_float(last.get('rsi')), safe_float(last.get('macd')), safe_float(last.get('macd_signal')),
-            safe_float(last.get('ema_20')), safe_float(last.get('ema_50')),
-            safe_float(last.get('sma_20')), safe_float(last.get('sma_60')),
-            safe_float(last.get('k')), safe_float(last.get('d')),
-            safe_float(last.get('atr')),
-            safe_float(last.get('bb_width')),
-            safe_float(last.get('rel_vol')),
+            safe_float(last.get('rsi'), None), safe_float(last.get('macd'), None), safe_float(last.get('macd_signal'), None),
+            safe_float(last.get('ema_20'), None), safe_float(last.get('ema_50'), None),
+            safe_float(last.get('sma_20'), None), safe_float(last.get('sma_60'), None),
+            safe_float(last.get('k'), None), safe_float(last.get('d'), None),
+            safe_float(last.get('atr'), None),
+            safe_float(last.get('bb_width'), None),
+            safe_float(last.get('rel_vol'), None),
             1 if bool(last.get('is_squeeze', False)) else 0,
             1 if bool(last.get('kd_cross_flag', False)) else 0,
             kwargs.get('model_version'),
             datetime.now()
         ))
         conn.commit()
-    except Exception as e:
-        logger.error("Error saving indicators", extra={"ticker": ticker, "error": str(e)})
     finally:
         conn.close()
 
+@_raises_database_unavailable
 def load_indicators_from_db(ticker):
     """Loads cached indicators for a specific ticker."""
+    ticker = standardize_ticker(ticker)
     conn = get_db_connection()
     query = 'SELECT * FROM stock_indicators WHERE ticker = ?'
     try:
@@ -278,13 +318,11 @@ def load_indicators_from_db(ticker):
                 if pd.isna(v): record[k] = None
             return record
         return None
-    except Exception as e:
-        logger.warning("Failed to load indicator cache", extra={"ticker": ticker, "error": str(e)})
-        return None
     finally:
         conn.close()
 
 
+@_raises_database_unavailable
 def load_indicators_for_tickers(tickers: List[str], chunk_size: int = 200) -> Dict[str, Dict]:
     """Load cached indicators for multiple tickers in batches.
 
@@ -311,9 +349,6 @@ def load_indicators_for_tickers(tickers: List[str], chunk_size: int = 200) -> Di
                 if ticker:
                     results[ticker] = record
         return results
-    except Exception as e:
-        logger.warning("Failed to load batched indicator cache", extra={"count": len(tickers), "error": str(e)})
-        return {}
     finally:
         conn.close()
 
@@ -321,9 +356,12 @@ def load_indicators_for_tickers(tickers: List[str], chunk_size: int = 200) -> Di
 _tw_stocks_cache = {
     "data": None,
     "last_updated": 0,
-    "name_map": None
+    "name_map": None,
+    "market_map": None
 }
 _tw_stocks_cache_lock = Lock()
+# Names are looked up once per row: without this wait, every row would try the network again.
+_NO_LIST_RETRY_SECONDS = 60
 
 def _live_universe():
     """Fetch the universe from authoritative live TWSE/TPEX sources.
@@ -336,7 +374,7 @@ def _live_universe():
     try:
         return _universe_source.build_universe(twstock_module=twstock)
     except Exception as e:
-        logger.warning("Live universe fetch failed; will fall back", extra={"error": str(e)})
+        logger.warning("Live universe fetch failed; will fall back: %s", e)
         return []
 
 
@@ -392,6 +430,7 @@ def _set_universe_cache(stocks, now):
         _tw_stocks_cache["data"] = stocks
         _tw_stocks_cache["last_updated"] = now
         _tw_stocks_cache["name_map"] = {s['code']: s['name'] for s in stocks}
+        _tw_stocks_cache["market_map"] = {s['code']: s.get('market') for s in stocks}
 
 
 def _write_universe_file(stocks):
@@ -404,20 +443,49 @@ def _write_universe_file(stocks):
         logger.warning("Failed to write stock list file cache", extra={"error": str(e)})
 
 
+def _existing_universe():
+    """The list that is already there, however old: from memory, else from the file."""
+    with _tw_stocks_cache_lock:
+        existing = _tw_stocks_cache.get("data") or []
+    if not existing and os.path.exists(config.STOCK_LIST_CACHE):
+        try:
+            with open(config.STOCK_LIST_CACHE, 'r', encoding='utf-8') as f:
+                existing = _normalize_loaded(json.load(f))
+        except Exception:
+            existing = []
+    if not existing:
+        logger.warning("No universe source available; returning empty list.")
+    return existing
+
+
+def _fetch_universe():
+    """Fetch the list now (live → twstock → what is already there) and update the caches."""
+    stocks = _normalize_loaded(_live_universe())
+    if stocks:
+        # Only a live list goes to the file: a fallback there would replace a good list for 24 h.
+        _write_universe_file(stocks)
+    else:
+        stocks = _twstock_universe() or _existing_universe()
+    _set_universe_cache(stocks, time.time())
+    return stocks
+
+
 def get_all_tw_stocks():
     """Return the full 上市 (TWSE) + 上櫃 (TPEX) universe as {code,name,market,kind}.
 
     Sourcing precedence: in-memory cache → fresh file cache → live TWSE/TPEX →
     twstock static fallback → any existing/stale cache. ETFs are included. A failed
     refresh never blanks out a previously good list. Thread-safe; caches 1h in
-    memory and 24h on disk.
+    memory and 24h on disk. Without any list the next attempt waits 60 seconds.
     """
     now = time.time()
 
     # 1. Memory cache
     with _tw_stocks_cache_lock:
-        if _tw_stocks_cache["data"] and (now - _tw_stocks_cache["last_updated"] < config.CACHE_DURATION):
-            return _tw_stocks_cache["data"]
+        cached = _tw_stocks_cache["data"]
+        ttl = config.CACHE_DURATION if cached else _NO_LIST_RETRY_SECONDS
+        if cached is not None and (now - _tw_stocks_cache["last_updated"] < ttl):
+            return cached
 
     # 2. Fresh file cache (24h TTL)
     if os.path.exists(config.STOCK_LIST_CACHE):
@@ -432,29 +500,8 @@ def get_all_tw_stocks():
         except Exception as e:
             logger.warning("Failed to read stock list file cache", extra={"error": str(e)})
 
-    # 3. Live authoritative source, then 4. twstock fallback
-    stocks = _normalize_loaded(_live_universe())
-    if not stocks:
-        stocks = _twstock_universe()
-
-    # 5. Last resort: keep any existing/stale data instead of returning empty
-    if not stocks:
-        with _tw_stocks_cache_lock:
-            existing = _tw_stocks_cache.get("data") or []
-        if not existing and os.path.exists(config.STOCK_LIST_CACHE):
-            try:
-                with open(config.STOCK_LIST_CACHE, 'r', encoding='utf-8') as f:
-                    existing = _normalize_loaded(json.load(f))
-            except Exception:
-                existing = []
-        if not existing:
-            logger.warning("No universe source available; returning empty list.")
-        _set_universe_cache(existing, now)
-        return existing
-
-    _set_universe_cache(stocks, now)
-    _write_universe_file(stocks)
-    return stocks
+    # 3. Live authoritative source, 4. twstock fallback, 5. any existing/stale data
+    return _fetch_universe()
 
 
 def refresh_stock_universe(force: bool = False):
@@ -464,21 +511,10 @@ def refresh_stock_universe(force: bool = False):
     twstock; if that is also empty, the existing cache is preserved (not blanked).
     When ``force`` is False this is cache-first (== get_all_tw_stocks).
     """
-    if not force:
-        return get_all_tw_stocks()
-
-    now = time.time()
-    stocks = _normalize_loaded(_live_universe())
-    if not stocks:
-        stocks = _twstock_universe()
-    if not stocks:
-        logger.warning("refresh_stock_universe: live + twstock both empty; keeping existing cache.")
-        return get_all_tw_stocks()
-    _set_universe_cache(stocks, now)
-    _write_universe_file(stocks)
-    return stocks
+    return _fetch_universe() if force else get_all_tw_stocks()
 
 
+@_raises_database_unavailable
 def report_history_coverage(tickers=None, chunk_size: int = 500):
     """Report how many universe tickers have enough price history for predict/train.
 
@@ -548,14 +584,81 @@ def get_stock_name(ticker: str) -> Optional[str]:
         name_map = _tw_stocks_cache.get("name_map") or {}
     return name_map.get(code_only)
 
-def save_to_db(ticker, df):
+TAIPEI = ZoneInfo("Asia/Taipei")
+# Half an hour after the close: from then on the bar of the day no longer changes.
+SESSION_FINAL_HOUR = 14
+# The fewest bars a stock can be scored on.
+MIN_SCORE_ROWS = 60
+
+
+def _taipei_now() -> datetime:
+    return datetime.now(TAIPEI)
+
+
+def _last_final_session() -> datetime:
+    """14:00 Taiwan time of the last weekday whose daily bar is final. Holidays are not known here."""
+    session = _taipei_now().replace(minute=0, second=0, microsecond=0)
+    if session.hour < SESSION_FINAL_HOUR:
+        session -= timedelta(days=1)
+    while session.weekday() >= 5:
+        session -= timedelta(days=1)
+    return session.replace(hour=SESSION_FINAL_HOUR)
+
+
+def _load_price_fetch(ticker: str):
+    """``(fetched_at, days)`` of the download that holds the newest bar, or None when not known."""
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT fetched_at, days FROM stock_price_fetches WHERE ticker = ?",
+            (standardize_ticker(ticker),),
+        ).fetchone()
+        return (datetime.fromisoformat(row["fetched_at"]), row["days"]) if row else None
+    finally:
+        conn.close()
+
+
+@_raises_database_unavailable
+def get_price_fetch_time(ticker: str) -> Optional[datetime]:
+    """When the newest stored bar was downloaded (with its time zone), or None when not known."""
+    fetch = _load_price_fetch(ticker)
+    return fetch[0] if fetch else None
+
+
+def _stored_prices_are_current(ticker: str, df: pd.DataFrame, days: int) -> bool:
+    """Whether the stored bars ``df`` hold every final bar of the last ``days`` days."""
+    fetch = _load_price_fetch(ticker)
+    session = _last_final_session()
+    if fetch is None or fetch[0] < session:
+        return False  # the bar of that session is missing, or was taken before it was final
+    fetched_at, fetched_days = fetch
+    has_session = df.iloc[-1]['date'].date() >= session.date()
+    if fetched_days is None:
+        # Bulk history of unknown length: enough bars to score, without a hole before the newest.
+        recent = df['date'].iloc[-MIN_SCORE_ROWS:]
+        span = recent.iloc[-1] - recent.iloc[0]
+        return has_session and len(recent) == MIN_SCORE_ROWS and span < timedelta(days=100)
+    if fetched_days < days:
+        return False  # a shorter download: older bars can be missing
+    # No bar for that session is a holiday, a halted stock or a late source: ask again in an hour.
+    return has_session or _taipei_now() - fetched_at < timedelta(hours=1)
+
+
+def save_to_db(ticker, df, days=None, fetched_at=None):
+    """Save daily bars and return how many were written.
+
+    ``fetched_at`` is the time the download started (default: now) and ``days`` the window it
+    asked for, when known; both decide later whether the bars must be downloaded again.
+    """
     if df.empty: return 0
     
     conn = get_db_connection()
     try:
         df = df.reset_index() if 'date' not in df.columns else df
+        df = df[df['close'].notna()]
+        if df.empty: return 0
         if not pd.api.types.is_string_dtype(df['date']):
-             df['date'] = df['date'].dt.strftime('%Y-%m-%d')
+             df = df.assign(date=df['date'].dt.strftime('%Y-%m-%d'))
              
         # Records
         records = df[['date', 'open', 'high', 'low', 'close', 'volume']].to_dict('records')
@@ -568,6 +671,14 @@ def save_to_db(ticker, df):
             INSERT OR REPLACE INTO stock_history (ticker, date, open, high, low, close, volume)
             VALUES (:ticker, :date, :open, :high, :low, :close, :volume)
         ''', records)
+        newest = cursor.execute(
+            "SELECT MAX(date) FROM stock_history WHERE ticker = ? AND close IS NOT NULL", (std_ticker,)
+        ).fetchone()[0]
+        if max(r['date'] for r in records) == newest:  # older bars say nothing about the newest one
+            cursor.execute(
+                "INSERT OR REPLACE INTO stock_price_fetches (ticker, days, fetched_at) VALUES (?, ?, ?)",
+                (std_ticker, days, (fetched_at or _taipei_now()).isoformat()),
+            )
         conn.commit()
         return len(records)
     except Exception as e:
@@ -576,33 +687,32 @@ def save_to_db(ticker, df):
     finally:
         conn.close()
 
+@_raises_database_unavailable
 def load_from_db(ticker: str, days: int = 730) -> pd.DataFrame:
+    """Daily bars of the last ``days`` days; empty when none are stored."""
     ticker = standardize_ticker(ticker)
     conn = get_db_connection()
     
     # Optimization: Filter by date to avoid loading full history
-    start_date = (datetime.now() - timedelta(days=days)).strftime('%Y-%m-%d')
-    query = 'SELECT * FROM stock_history WHERE ticker = ? AND date >= ? ORDER BY date ASC'
+    start_date = (_taipei_now() - timedelta(days=days)).strftime('%Y-%m-%d')
+    # Databases from before 2026-12 can hold bars without a close.
+    query = 'SELECT * FROM stock_history WHERE ticker = ? AND date >= ? AND close IS NOT NULL ORDER BY date ASC'
     
     try:
         df = pd.read_sql(query, conn, params=(ticker, start_date))
         if not df.empty:
             df['date'] = pd.to_datetime(df['date'])
         return df
-    except Exception:
-        return pd.DataFrame()
     finally:
         conn.close()
 
+@_raises_database_unavailable
 def fetch_stock_data(ticker: str, days: int = 730, force_download: bool = False) -> pd.DataFrame:
     # 1. Try DB
     if not force_download:
         df = load_from_db(ticker, days)
-        if not df.empty:
-            last_date = pd.to_datetime(df.iloc[-1]['date'])
-            # Consider cache fresh only when DB already has today's market row.
-            if last_date.date() >= datetime.now().date():
-                return df
+        if not df.empty and _stored_prices_are_current(ticker, df, days):
+            return df
 
     # 2. Fetch from YFinance with Retry Logic (Exponential Backoff)
     clean_code = standardize_ticker(ticker)
@@ -617,6 +727,7 @@ def fetch_stock_data(ticker: str, days: int = 730, force_download: bool = False)
         try:
             import random
             time.sleep(random.uniform(0.5, 1.5))
+            fetched_at = _taipei_now()
             yf_ticker = f"{clean_code}{suffix}"
             stock = yf.Ticker(yf_ticker)
             df = stock.history(period=f"{days}d", auto_adjust=True)
@@ -632,12 +743,19 @@ def fetch_stock_data(ticker: str, days: int = 730, force_download: bool = False)
             if not df.empty:
                 df = df.reset_index()
                 df.columns = [c.lower() for c in df.columns]
+                df = df[df['close'].notna()]
                 if 'date' in df.columns:
-                    df['date'] = pd.to_datetime(df['date'])
-                    df = df.sort_values('date').drop_duplicates(subset=['date'], keep='last').reset_index(drop=True)
-                save_to_db(ticker, df)
+                    # Calendar days, as load_from_db returns them: the source can add the live quote
+                    # of today, with a time, next to the bar of today.
+                    df = df.sort_values('date')
+                    df['date'] = pd.to_datetime(pd.to_datetime(df['date']).dt.strftime('%Y-%m-%d'))
+                    df = df.drop_duplicates(subset=['date'], keep='last').reset_index(drop=True)
+            if not df.empty:
+                save_to_db(ticker, df, days=days, fetched_at=fetched_at)
                 return df
                 
+        except DatabaseUnavailable:
+            raise  # another download does not repair the database
         except Exception as e:
             # Shift suffix defensively for the next retry in case of timeout/network errors
             if suffix == ".TW":
@@ -681,6 +799,7 @@ def save_score_to_db(ticker, score_data, ai_prob=None, model_version=None):
         conn.close()
 
 
+@_raises_database_unavailable
 def get_latest_score_for_ticker(ticker: str, model_version: Optional[str] = None) -> Optional[Dict]:
     """Load latest score snapshot for a ticker.
 
@@ -714,6 +833,38 @@ def get_latest_score_for_ticker(ticker: str, model_version: Optional[str] = None
     finally:
         conn.close()
 
+@_raises_database_unavailable
+def get_display_model_version(conn=None) -> Optional[str]:
+    """The model version whose scores lists and market status show, or None without scores.
+
+    Of the versions that cover at least 80% as many stocks as the largest one, the one calculated
+    last: a set that is still being computed does not replace a complete one.
+    """
+    own_conn = conn is None
+    if own_conn:
+        conn = get_db_connection()
+    try:
+        row = conn.execute(
+            """
+            WITH sets AS (
+                SELECT model_version, COUNT(*) AS stocks, MAX(updated_at) AS calculated_at
+                FROM stock_scores
+                WHERE model_version IS NOT NULL
+                GROUP BY model_version
+            )
+            SELECT model_version FROM sets
+            WHERE stocks * 100 >= 80 * (SELECT MAX(stocks) FROM sets)
+            ORDER BY calculated_at DESC, stocks DESC, model_version DESC
+            LIMIT 1
+            """
+        ).fetchone()
+        return row[0] if row else None
+    finally:
+        if own_conn:
+            conn.close()
+
+
+@_raises_database_unavailable
 def get_top_scores_from_db(limit=50, sort_by='score', version=None):
     conn = get_db_connection()
 
@@ -721,67 +872,98 @@ def get_top_scores_from_db(limit=50, sort_by='score', version=None):
     if sort_by == 'ai':
         order_clause = "ai_probability DESC"
 
-    query = "SELECT *, updated_at AS last_sync FROM stock_scores"
-    params = [limit]
-
-    if version:
-        query += " WHERE model_version = ?"
-        params = [version, limit]
-    else:
-        # Default to the version that has the most records (most representative)
-        query += " WHERE model_version = (SELECT model_version FROM stock_scores GROUP BY model_version ORDER BY count(*) DESC LIMIT 1)"
-
-    query += f" ORDER BY {order_clause} LIMIT ?"
+    query = (
+        "SELECT *, updated_at AS last_sync FROM stock_scores WHERE model_version = ? "
+        f"ORDER BY {order_clause} LIMIT ?"
+    )
 
     try:
-        return [dict(row) for row in conn.execute(query, params).fetchall()]
+        version = version or get_display_model_version(conn)
+        return [dict(row) for row in conn.execute(query, (version, limit)).fetchall()]
     finally:
         conn.close()
 
+# Walks the (ticker, date) index from ticker to ticker instead of over every bar: on 800,000 bars
+# 14 ms against 90 ms for a plain MAX(date).
+_STORED_TICKERS_SQL = """
+    WITH RECURSIVE stored(ticker) AS (
+        SELECT MIN(ticker) FROM stock_history
+        UNION ALL
+        SELECT (SELECT MIN(ticker) FROM stock_history WHERE ticker > stored.ticker)
+        FROM stored WHERE stored.ticker IS NOT NULL
+    )
+"""
+
+
+@_raises_database_unavailable
+def get_price_date(conn) -> Optional[str]:
+    """The date of the last stored daily bar (``YYYY-MM-DD``), or None without prices."""
+    newest = conn.execute(
+        _STORED_TICKERS_SQL
+        + """
+        SELECT MAX((
+            SELECT date FROM stock_history h
+            WHERE h.ticker = stored.ticker AND h.close IS NOT NULL
+            ORDER BY date DESC LIMIT 1
+        )) FROM stored
+        """
+    ).fetchone()[0]
+    return str(newest)[:10] if newest else None
+
+
+@_raises_database_unavailable
 def search_stocks_global(query: str):
+    """Up to 10 stocks of the database or the stock list whose code or name contains ``query``.
+
+    Stocks with stored data come first.
     """
-    Searches for any stock in the database or twstock list by ticker or name.
-    """
-    q = f"%{query.upper()}%"
+    q = standardize_ticker(query.strip()).upper()
+    if not q:
+        return []
+    names = {s["code"]: s["name"] for s in get_all_tw_stocks()}
     conn = get_db_connection()
-    # Search in historical data or scores to see if we have ANY info
-    sql = """
-        SELECT DISTINCT ticker FROM stock_history
-        WHERE ticker LIKE ?
-        UNION
-        SELECT ticker FROM stock_scores
-        WHERE ticker LIKE ?
-        LIMIT 10
-    """
     try:
-        tickers = [row['ticker'] for row in conn.execute(sql, (q, q)).fetchall()]
-        results = []
-        for t in tickers:
-            name = get_stock_name(t)
-            results.append({"ticker": t, "name": name or t})
-        return results
+        sql = _STORED_TICKERS_SQL + "SELECT ticker FROM stored UNION SELECT ticker FROM stock_scores"
+        stored = {row["ticker"] for row in conn.execute(sql).fetchall() if row["ticker"]}
     finally:
         conn.close()
 
+    matches = [
+        code for code in stored | names.keys()
+        if q in code.upper() or q in (names.get(code) or "").upper()
+    ]
+    matches.sort(key=lambda code: (code.upper() != q, code not in stored, not code.upper().startswith(q), code))
+    return [{"ticker": code, "name": names.get(code) or code} for code in matches[:10]]
 
+
+@_raises_database_unavailable
 def load_sparklines_from_db(tickers: List[str], days: int = 30) -> Dict[str, List[Dict[str, Any]]]:
-    """Load cached sparkline close-only histories for multiple tickers in a single SQLite query."""
+    """Close-only histories of the last ``days`` bars per ticker, whatever their dates, in one query."""
     if not tickers:
         return {}
 
     conn = get_db_connection()
-    # Filter by date to avoid loading full history
-    start_date = (datetime.now() - timedelta(days=days + 15)).strftime('%Y-%m-%d')
-    placeholders = ",".join(["?"] * len(tickers))
+    # The date of the oldest wanted bar comes from the index, so older bars are never read.
+    placeholders = ",".join(["(?)"] * len(tickers))
     query = f"""
-        SELECT ticker, date, close FROM stock_history
-        WHERE ticker IN ({placeholders}) AND date >= ?
-        ORDER BY date ASC
+        WITH wanted(ticker) AS (VALUES {placeholders}),
+        windows AS (
+            SELECT DISTINCT ticker, (
+                SELECT date FROM stock_history n
+                WHERE n.ticker = wanted.ticker AND n.close IS NOT NULL
+                ORDER BY date DESC LIMIT 1 OFFSET ?
+            ) AS first_date
+            FROM wanted
+        )
+        SELECT h.ticker, h.date, h.close
+        FROM windows w JOIN stock_history h
+          ON h.ticker = w.ticker AND h.date >= COALESCE(w.first_date, '')
+        WHERE h.close IS NOT NULL
+        ORDER BY h.date ASC
     """
-    results = {}
     try:
         cursor = conn.cursor()
-        rows = cursor.execute(query, tickers + [start_date]).fetchall()
+        rows = cursor.execute(query, list(tickers) + [days - 1]).fetchall()
         
         # Group by ticker
         grouped = {}
@@ -799,13 +981,7 @@ def load_sparklines_from_db(tickers: List[str], days: int = 30) -> Dict[str, Lis
                 "close": round(safe_float(row["close"]), 2)
             })
             
-        # Take the tail(days) for each ticker
-        for t, points in grouped.items():
-            results[t] = points[-days:]
-        return results
-    except Exception as e:
-        logger.warning("Failed to load batched sparklines from DB", extra={"error": str(e)})
-        return {}
+        return grouped
     finally:
         conn.close()
 

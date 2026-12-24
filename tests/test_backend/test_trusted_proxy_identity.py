@@ -8,16 +8,9 @@ be worse than the bug: that header is set by the client, so trusting it lets any
 address per request and never be limited at all.
 """
 import itertools
-import sys
 
 import httpx
 import pytest
-
-# tests/test_backend/test_backtest.py installs a fake `core.data` into sys.modules at import and
-# never removes it. Importing backend.main below pulls in the real one, so without this guard the
-# file passes only because its name sorts after test_backtest.py -- an order dependence that
-# reports a pass depending on what else ran. Same guard as test_transparency.py.
-sys.modules.pop("core.data", None)
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from slowapi import _rate_limit_exceeded_handler

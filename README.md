@@ -42,6 +42,8 @@
 .\quickstart.ps1
 ```
 
+需要 Python 3.11+ 與 Node.js 20.19+ 或 22.12+（Node.js 版本不符時，腳本會直接告訴你）。
+
 這會：安裝後端相依套件 → 把 demo 資料載入 `storage.db` 並離線算出技術分數 → **建置前端 UI** → 印出啟動指令。接著用**單一指令、單一網址**啟動：
 
 ```bash
@@ -93,15 +95,16 @@ sequenceDiagram
     participant S as Sync (Data)
     participant R as Recalc (Score & AI)
     participant D as Dashboard
-    participant T as Model Training (Ad-hoc)
+    participant T as Model Training
     
     U->>S: 每日自動更新
     S->>S: 下載最新歷史資料
-    S->>R: 更新最新指標與預測分數
+    S->>T: 重新訓練模型
+    T->>R: 更新最新指標與預測分數
     R->>D: 顯示最新排名與分析報告
     
-    Note over U,T: 定期/重大更新 (需手動執行)
-    U->>T: 更新訓練集與重新訓練
+    Note over U,T: 策略規則變更時 (手動執行)
+    U->>T: 重新訓練
     T->>T: 生成新版 model_sniper.pkl 與 Scorecard
     U->>T: 使用 manage_models.py 評估與切換版本
 ```
@@ -120,7 +123,7 @@ sequenceDiagram
 
 ### 1. 安裝環境
 
-確保您的電腦已安裝 Python 與 Node.js (建議 v18+)，然後執行：
+確保您的電腦已安裝 Python 3.11+ 與 Node.js 20.19+ 或 22.12+，然後執行：
 
 ```bash
 # 安裝後端核心依賴
@@ -149,7 +152,7 @@ python backend/main.py
 
 ### 3. 每日自動更新 (日常維運)
 
-直接執行自動化腳本，系統會執行「資料同步 -> 利用現有AI進行預測 -> 分數重算」流程：
+直接執行自動化腳本，系統會執行「資料同步 -> 重新訓練 AI 模型 -> 分數重算」流程，任一步失敗就停止：
 
 **Windows:**
 
@@ -157,8 +160,9 @@ python backend/main.py
 ./daily_run.bat
 ```
 
+**macOS / Linux:**
+
 ```bash
-chmod +x daily_run.sh
 ./daily_run.sh
 ```
 
@@ -167,7 +171,7 @@ chmod +x daily_run.sh
 > **第一次想要「真實 AI」（非 N/A）?** 一個指令搞定：`python scripts/setup_real_ai.py`
 > —— 它會用官方批次端點快速回補全市場歷史 → 訓練模型 → 重算分數。**誠實說明**：資料不足時會跳過訓練、AI 維持 N/A；模型在現有資料量下精確度仍偏低，`model_health` 會在 UI 誠實標示弱模型。
 
-當策略規則改變（例如修改 `config.py` 的目標與停損），或您希望模型吸收最新的幾個月的市場數據時，才需要手動執行：
+當策略規則改變（例如修改 `config.py` 的目標與停損），或您希望模型吸收最新的幾個月的市場數據時，可手動執行（每日自動更新腳本已包含這一步；網頁上的「Sync Data」則不會重新訓練）：
 
 ```bash
 python backend/train_ai.py
@@ -244,7 +248,7 @@ cd frontend/v4 && npm run dev   # → http://localhost:5173
 | **True Sniper Exit** | 回測引擎內建「真實狙擊手出場」邏輯：一旦股價在持有期間內觸及你設定的停利／停損（策略實驗室可調，預設 +15% / −5%），當天立即提早結算並鎖定報酬，真實反映紀律交易的勝率，而非強制抱到期滿。 |
 | **指標快取系統** | 將預計算的技術指標存儲於 `stock_indicators` 表，大幅提升掃描與回測速度。 |
 | **技術面摘要** | 自動用白話解讀技術指標（KD/RSI/量能等），非模型輸出。並加入全站 Global Tooltips 解釋各種金融專有名詞。 |
-| **Price Signal Chart** | 每張 SniperCard 內嵌 90 天收盤價折線圖，並以彩色訊號點標注 AI 偵測到的 Squeeze（⚡黃）、Golden Cross（✦藍）、Volume Spike（▲紫），讓朋友秒懂 AI 在追蹤什麼。 |
+| **Price Signal Chart** | 每張 SniperCard 內嵌 90 天收盤價折線圖，並以彩色訊號點標注 AI 偵測到的 Squeeze（⚡黃）、KD 偏多（✦藍）、Volume Spike（▲紫），讓朋友秒懂 AI 在追蹤什麼。 |
 | **AI Probability 動畫** | Score Breakdown 的 AI 勝率數字以 ease-out 動畫從 0 計數至實際值，~1 秒。 |
 | **一鍵腳本** | `daily_run.bat` 讓每日資料更新與訓練變得極其簡單。 |
 
@@ -252,9 +256,9 @@ cd frontend/v4 && npm run dev   # → http://localhost:5173
 
 為降低回測失真與資料偏差，系統採用以下防護：
 
-* **價格調整基準（已知問題，非防護）**: 逐檔的 yfinance 路徑 (`core/data.py:622,628`) 使用 `auto_adjust=True`，但整批路徑 (`core/bulk_history.py:9-11,190`) 寫入的是 **原始** TWSE/TPEX 收盤價，而 `stock_history` 沒有 `source` 欄位可以分辨 (`core/data.py:120-131`)。同一檔股票的序列因此可能混用兩種基準，接縫處的除權息會變成一筆假的隔夜報酬。台股特有的減資、增資也完全未處理。詳見 [`docs/DATA_INTEGRITY.md`](docs/DATA_INTEGRITY.md)。
+* **價格調整基準（已知問題，非防護）**: 逐檔的 yfinance 路徑 (`core/data.py`) 使用 `auto_adjust=True`，但整批路徑 (`core/bulk_history.py`) 寫入的是 **原始** TWSE/TPEX 收盤價，而 `stock_history` 沒有 `source` 欄位可以分辨。同一檔股票的序列因此可能混用兩種基準，接縫處的除權息會變成一筆假的隔夜報酬。台股特有的減資、增資也完全未處理。詳見 [`docs/DATA_INTEGRITY.md`](docs/DATA_INTEGRITY.md)。
 * **資料時間序完整性**: 下載後資料會依 `date` 排序並去除重複日期，只保留最後一筆，避免同日重複資料影響指標。
-* **特徵層無前視**: 回測的技術分數與 AI 機率僅以進場日當下的資料計算 (`backend/backtest.py`)，並以固定持有視窗模擬後續結果。**但模型本身沒有時序防護** —— `backend/backtest.py:333` 用的是訓練期涵蓋該回測區間的正式模型，所以 `days_ago=30` 量到的是 in-sample recall —— 這件事現在會由回測頁與 Strategy Lab **明講**（`model_temporal_scope`），但並沒有被修好；**存活者偏差也未處理**。兩者都列在 [`docs/DATA_INTEGRITY.md`](docs/DATA_INTEGRITY.md)。
+* **特徵層無前視**: 回測的技術分數與 AI 機率僅以進場日當下的資料計算 (`backend/backtest.py`)，並以固定持有視窗模擬後續結果。**但模型本身沒有時序防護** —— `backend/backtest.py` 用的是訓練期涵蓋該回測區間的正式模型，所以 `days_ago=30` 量到的是 in-sample recall —— 這件事現在會由回測頁與 Strategy Lab **明講**（`model_temporal_scope`），但並沒有被修好；**存活者偏差也未處理**。兩者都列在 [`docs/DATA_INTEGRITY.md`](docs/DATA_INTEGRITY.md)。
 * **績效摘要一致性**: `best_stock / best_return` 以「實際報酬最高」交易計算，不以 AI 排名第一名替代。
 
 ### 首頁入口讀取策略
@@ -270,7 +274,7 @@ cd frontend/v4 && npm run dev   # → http://localhost:5173
 
 ## 🧠 AI Brain & 協作規範 (AI Brain & Collaboration)
 
-本專案採用 **agentic-os v1.8.7** 治理框架，確保 AI 與人類開發者在高度一致的「工程憲法」（gates／evidence／spec-first）下協作。
+本專案採用 **agentic-os** 治理框架，確保 AI 與人類開發者在高度一致的「工程憲法」（gates／evidence／spec-first）下協作。
 
 ### 核心工作流
 
@@ -278,7 +282,7 @@ cd frontend/v4 && npm run dev   # → http://localhost:5173
 
 ### 憲法與品質
 
-AI 助手在執行任務時，必須嚴格遵守專案內嵌的工程憲法與 [測試協議](docs/TESTING_PROTOCOL.md)，以維持系統的穩定性與可解釋性。
+AI 助手在執行任務時，必須嚴格遵守專案內嵌的工程憲法與 [測試協議](.agentcortex/docs/TESTING_PROTOCOL.md)，以維持系統的穩定性與可解釋性。
 
 ## 📜 授權條款
 

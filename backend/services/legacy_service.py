@@ -1,20 +1,23 @@
-import time
 from datetime import datetime
 from typing import Any, Optional, List
 
 from fastapi import HTTPException
 
-from backend.repositories.indicator_repo import IndicatorRepository
 from backend.repositories.score_repo import ScoreRepository
 from backend.repositories.stock_repo import StockRepository
 from backend.repositories.system_repo import SystemRepository
+from backend.services.v4_stock_detail_service import V4StockDetailService
 from core.ai import predict_prob, get_model_version
 from core.ai.common import MIN_FEATURE_ROWS
 from core.analysis import generate_analysis_report
-from core.alerts import check_smart_conditions
+from core.alerts import SMART_CONDITIONS, check_smart_conditions
 from core.features import compute_all_indicators
-from core.utils import safe_float
+from core.logger import setup_logger
+from core.utils import finite_or_none, safe_float
 from core import config
+
+logger = setup_logger("backend.legacy")
+
 
 class LegacyStockDetailService:
     def __init__(self, score_repo: ScoreRepository, stock_repo: StockRepository):
@@ -35,7 +38,7 @@ class LegacyStockDetailService:
         from core.indicators_v2 import compute_v4_indicators
         from core.rise_score_v2 import calculate_rise_score_v2
 
-        df = compute_v4_indicators(df)
+        df = calculate_rise_score_v2(compute_v4_indicators(df))
         # The zero-fill below is for DISPLAY only. The model must be given the frame with
         # its NaNs intact, or an indicator that could not be computed arrives as a real
         # value: `sma_240 = 0` makes `dist_sma240` a finite astronomical number, and
@@ -45,21 +48,24 @@ class LegacyStockDetailService:
         df_for_model = df
         df = df.fillna(0)
         last_row = df.iloc[-1]
-        
-        score = {
-            "total_score": safe_float(last_row.get("total_score_v2", 0)),
-            "trend_score": safe_float(last_row.get("trend_score_v2", 0)),
-            "momentum_score": safe_float(last_row.get("momentum_score_v2", 0)),
-            "volatility_score": safe_float(last_row.get("volatility_score_v2", 0)),
-        }
 
-        prev_row = df.iloc[-2] if len(df) > 1 else df.iloc[-1]
+        # The same choice as V4StockDetailService: one stock must not have two scores.
+        db_score = self.score_repo.get_latest_score(ticker)
+        parts = ("total_score", "trend_score", "momentum_score", "volatility_score")
+        if V4StockDetailService.has_fresh_score(db_score):
+            score = {part: finite_or_none(db_score.get(part), 1) for part in parts}
+        else:
+            computed = df_for_model.iloc[-1]
+            score = {part: finite_or_none(computed.get(f"{part}_v2"), 1) for part in parts}
+
+        # The unfilled rows here as well: with a missing 240-day average as 0, every rising stock with
+        # less than a year of prices is in a "Multi-Year Alignment".
         analysis_report = self.generate_analysis_report(
-            df.iloc[-1],
-            prev_row,
-            score["trend_score"],
-            score["momentum_score"],
-            score["volatility_score"],
+            df_for_model.iloc[-1],
+            df_for_model.iloc[-2] if len(df) > 1 else df_for_model.iloc[-1],
+            safe_float(score["trend_score"]),
+            safe_float(score["momentum_score"]),
+            safe_float(score["volatility_score"]),
         )
         score["analysis"] = analysis_report
 
@@ -96,7 +102,6 @@ class LegacyStockDetailService:
         score["last_price"] = round(last_price, 4)
         score["change_percent"] = round(change_percent, 4)
 
-        db_score = self.score_repo.get_latest_score(ticker)
         db_updated_at = db_score.get("updated_at") if db_score else None
 
         return {
@@ -178,46 +183,54 @@ class LegacyStockDetailService:
         }
 
 class SmartScanService:
-    def __init__(self, score_repo: ScoreRepository, stock_repo: StockRepository, indicator_repo: IndicatorRepository):
+    def __init__(self, score_repo: ScoreRepository, stock_repo: StockRepository):
         self.score_repo = score_repo
         self.stock_repo = stock_repo
-        self.indicator_repo = indicator_repo
 
     def smart_scan(self, criteria: List[str]) -> List[dict]:
+        unknown = [c for c in criteria if c not in SMART_CONDITIONS]
+        if unknown:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Unknown criteria: {', '.join(map(repr, unknown))}. Allowed: {', '.join(SMART_CONDITIONS)}",
+            )
+
         candidates = self.score_repo.get_top_scores(limit=100, sort_by="score")
         all_stocks = self.stock_repo.get_all_tw_stocks()
         name_map = {s["code"]: s["name"] for s in all_stocks}
 
         results = []
+        evaluated = failed = 0
         for c in candidates:
             ticker = c["ticker"]
-            try:
-                cached_indicators = self.indicator_repo.load_for_ticker(ticker)
-                if cached_indicators:
-                    df = self.stock_repo.load_price_history(ticker)
-                    if df.empty or len(df) < 60:
-                        continue
-                    if len(df) > 300:
-                        df = df.tail(300).copy()
-
-                    df = compute_all_indicators(df)
-                    ai_prob = c.get("ai_probability")
-                    if check_smart_conditions(df, ai_prob or 0, criteria):
-                        results.append({
-                            "ticker": ticker,
-                            "name": name_map.get(ticker, ticker),
-                            "ai_probability": ai_prob,
-                            "model_version": c.get("model_version", "legacy"),
-                            "last_sync": c.get("last_sync"),
-                            "score": c,
-                            "price": c.get("last_price", 0),
-                            # Static ±15%/−5% rule-of-thumb band — NOT model-derived (renamed from ai_*).
-                            "heuristic_target_price": round(c.get("last_price", 0) * 1.15, 2),
-                            "heuristic_stop_price": round(c.get("last_price", 0) * 0.95, 2),
-                            "matches": criteria,
-                        })
-            except Exception:
+            df = self.stock_repo.load_price_history(ticker)
+            if df.empty or len(df) < 60:
                 continue
+            evaluated += 1
+            try:
+                df = compute_all_indicators(df.tail(300).copy())
+                ai_prob = c.get("ai_probability")
+                if check_smart_conditions(df, ai_prob or 0, criteria):
+                    price = finite_or_none(c.get("last_price"))
+                    results.append({
+                        "ticker": ticker,
+                        "name": name_map.get(ticker, ticker),
+                        "ai_probability": ai_prob,
+                        "model_version": c.get("model_version", "legacy"),
+                        "last_sync": c.get("last_sync"),
+                        "score": c,
+                        "price": price,
+                        # Static ±15%/−5% rule-of-thumb band — NOT model-derived (renamed from ai_*).
+                        "heuristic_target_price": None if price is None else round(price * 1.15, 2),
+                        "heuristic_stop_price": None if price is None else round(price * 0.95, 2),
+                        "matches": criteria,
+                    })
+            except Exception as e:
+                failed += 1
+                logger.warning("Smart scan skipped %s: %s", ticker, e)
+        if failed and failed == evaluated:
+            # An empty list would say that no stock matches.
+            raise RuntimeError(f"Smart scan failed for all {failed} stocks")
         return results
 
 class HealthService:

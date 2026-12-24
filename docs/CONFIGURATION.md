@@ -4,7 +4,7 @@ This document outlines the available configuration variables and how to tune the
 
 ## Environment Variables
 
-Configuration is managed in `core/config.py`. You can override these defaults by setting environment variables in your OS or a `.env` file (if supported).
+Configuration is managed in `core/config.py`. You can override these defaults by setting environment variables in your OS. The app does not load a `.env` file by itself, see [Environment Setup](guides/environment-setup.md#loading-env-in-development).
 
 ### Core Database & System
 
@@ -13,8 +13,19 @@ Configuration is managed in `core/config.py`. You can override these defaults by
 | `DB_PATH` | `storage.db` | Path to the SQLite database file. |
 | `DB_TIMEOUT` | `30.0` | Timeout in seconds for DB locks. |
 | `CONCURRENCY_WORKERS` | `5` | Number of parallel threads for data synchronization. |
-| `CACHE_DURATION` | `3600` | Expiry time for stock list and indicator cache (seconds). |
+| `CACHE_DURATION` | `3600` | How long the list of all stocks stays in memory (seconds). Nothing else uses it. |
 | `LOG_LEVEL` | `INFO` | Logging verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`). |
+
+### Error Alerts
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `ALERT_WEBHOOK_URL` | unset (no alerts) | Every logged `ERROR` or `CRITICAL` is posted here as `{"text": "..."}`, the format of Slack incoming webhooks. For Discord, append `/slack` to the webhook URL. |
+
+Only the message is sent; the traceback stays in `logs/app.log`. After 10 alerts in a minute the rest is
+counted and the number sent along, because a sync without a network logs one error per stock. A webhook
+that does not answer is ignored and does not slow requests down. The URL is a secret: anybody who has it
+can post to your channel.
 
 ### Deployment Behind a Reverse Proxy
 
@@ -69,26 +80,36 @@ effective mode, so `grep "Rate limiting:" logs/app.log` answers "did my setting 
 |----------|---------|-------------|
 | `MODEL_PATH` | `model_sniper.pkl` | Path to the active AI model file. |
 | `PRED_DAYS` | `20` | Look-ahead window for training labels (days). |
-| `TARGET_GAIN` | `0.15` (15%) | Minimum gain required to classify as a "Win". |
-| `STOP_LOSS` | `0.05` (5%) | Maximum loss allowed before improved as "Loss". |
+| `LABEL_MODE` | `atr` | How training labels are set: `atr` scales the barriers with each stock's volatility, `fixed` uses the percentages below. |
+| `ATR_TARGET_MULT` | `3.0` | `atr` mode: Strong Buy target, in multiples of ATR(14). |
+| `ATR_BUY_MULT` | `1.8` | `atr` mode: Buy target. |
+| `ATR_STOP_MULT` | `1.5` | `atr` mode: stop loss. |
+| `TARGET_GAIN` | `0.15` (15%) | `fixed` mode: gain that counts as Strong Buy. |
+| `BUY_TARGET` | `0.10` (10%) | `fixed` mode: gain that counts as Buy. |
+| `STOP_LOSS` | `0.05` (5%) | `fixed` mode: loss that ends the trade. |
 
-### Rise Score Weights (V1 Logic)
->
-> [!NOTE]
-> These weights apply to the legacy scoring system. V4.1 uses `core/rise_score_v2.py` which may implement dynamic weighting.
+These apply to the next training. A model that is already trained does not change.
+
+### Backtest
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `WEIGHT_TREND` | `0.40` | Importance of Moving Average alignment. |
-| `WEIGHT_MOMENTUM` | `0.30` | Importance of RSI/MACD/KD strength. |
-| `WEIGHT_VOLATILITY` | `0.30` | Importance of BB Squeeze and Volume. |
+| `BACKTEST_AI_THRESHOLD` | `0.35` | Minimum AI probability of a pick. |
+| `BACKTEST_CANDIDATE_POOL` | `300` | How many stocks are drawn as candidates. |
+| `BACKTEST_MIN_AVG_VOLUME` | `0` (off) | Leaves out candidates with a lower average daily volume. |
+
+### Variables Without Effect
+
+`USE_GPU`, `WEIGHT_TREND`, `WEIGHT_MOMENTUM` and `WEIGHT_VOLATILITY` are read by `core/config.py`, but
+nothing uses them. The score weights are fixed in `core/rise_score_v2.py` (40 / 30 / 30 points), and the
+models train on the CPU.
 
 ## File Locations
 
 * **Database**: `storage.db` (Root)
-* **AI Models**: `models/*.pkl`
-* **Logs**: Console output (Stdout).
-* **Cache**: `stock_list_cache.json`, `market_history.json`.
+* **AI Models**: `model_sniper.pkl` (active) and `model_sniper_<date>_<time>.pkl` (Root, or the directory of `MODEL_PATH`), each with a `.sha256` file; `models_history.json` next to them.
+* **Logs**: `logs/app.log` (10 MB, 5 older files kept) and the console.
+* **Cache**: `stock_list_cache.json`, `market_history.json` (Root).
 
 ## Tuning for Performance
 

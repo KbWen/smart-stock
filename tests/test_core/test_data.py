@@ -107,7 +107,7 @@ def test_fetch_stock_data_calls_yfinance_without_timeout(monkeypatch):
     assert "timeout" not in call_kwargs
 
 
-def test_fetch_stock_data_uses_live_download_when_db_not_today(monkeypatch):
+def test_fetch_stock_data_uses_live_download_when_db_is_behind(monkeypatch):
     from core import data
 
     stale_df = pd.DataFrame(
@@ -123,6 +123,9 @@ def test_fetch_stock_data_uses_live_download_when_db_not_today(monkeypatch):
 
     monkeypatch.setattr(data, "load_from_db", lambda *_args, **_kwargs: stale_df)
     monkeypatch.setattr(data, "save_to_db", lambda *_args, **_kwargs: None)
+    # Downloaded before the last session closed.
+    before_the_close = data._last_final_session() - pd.Timedelta(hours=1)
+    monkeypatch.setattr(data, "_load_price_fetch", lambda _t: (before_the_close, 730))
 
     class FakeTicker:
         def history(self, **_kwargs):
@@ -394,3 +397,210 @@ def test_report_history_coverage_counts(mock_db, monkeypatch, tmp_path):
     assert cov["with_train_rows"] == 1
     assert "3333" in cov["short"]
     assert "2222" not in cov["short"]
+
+
+# --- Freshness and failures (docs/specs/data-freshness-and-failures.md) ------
+
+@pytest.fixture
+def db(monkeypatch, tmp_path):
+    import core.config
+
+    monkeypatch.setattr(core.config, "DB_PATH", str(tmp_path / "data.db"))
+    monkeypatch.setattr(core.config, "STOCK_LIST_CACHE", str(tmp_path / "list.json"))
+    monkeypatch.setattr(data, "_tw_stocks_cache", {"data": None, "last_updated": 0, "name_map": None})
+    monkeypatch.setattr(data, "_ticker_suffix_map", {})
+    return data
+
+
+def _add_scores(version, stocks, updated_at, first=1000):
+    conn = data.get_db_connection()
+    conn.executemany(
+        "INSERT INTO stock_scores (ticker, total_score, model_version, updated_at) VALUES (?, ?, ?, ?)",
+        [(str(first + i), 50.0, version, updated_at) for i in range(stocks)],
+    )
+    conn.commit()
+    conn.close()
+
+
+@pytest.mark.parametrize("new_stocks, expected", [
+    (10, "v4.new"),  # as many stocks: the one calculated last, not the older version string
+    (8, "v4.new"),   # exactly 80% of the largest set
+    (7, "v4.old"),   # still being calculated
+])
+def test_lists_show_the_newest_complete_set_of_scores(db, new_stocks, expected):
+    _add_scores("v4.old", 10, "2026-12-01 18:00:00")
+    _add_scores("v4.new", new_stocks, "2026-12-02 18:00:00.000001")
+    assert db.get_display_model_version() == expected
+    assert {r["model_version"] for r in db.get_top_scores_from_db()} == {expected}
+
+
+def test_scores_without_a_version_do_not_decide_which_set_is_shown(db):
+    assert db.get_display_model_version() is None
+    _add_scores(None, 30, "2026-12-03 18:00:00")
+    assert db.get_display_model_version() is None
+    assert db.get_top_scores_from_db() == []
+    _add_scores("v4.new", 5, "2026-12-02 18:00:00")
+    assert db.get_display_model_version() == "v4.new"
+    assert len(db.get_top_scores_from_db()) == 5
+
+
+def test_a_version_asked_for_by_name_is_the_one_returned(db):
+    _add_scores("v4.old", 2, "2026-12-01 18:00:00")
+    _add_scores("v4.new", 10, "2026-12-02 18:00:00")
+    assert {r["model_version"] for r in db.get_top_scores_from_db(version="v4.old")} == {"v4.old"}
+
+
+def test_an_indicator_that_could_not_be_computed_is_stored_as_unknown(db):
+    frame = pd.DataFrame({"rsi": [float("nan")], "macd": [1.5], "is_squeeze": [1]})
+    db.save_indicators_to_db("2330.TW", frame, model_version="v4.1")
+    for ticker in ("2330", "2330.TW"):
+        row = db.load_indicators_from_db(ticker)
+        assert row["rsi"] is None and row["sma_60"] is None
+        assert row["macd"] == 1.5 and row["is_squeeze"] == 1
+
+
+def test_sparklines_hold_the_last_bars_whatever_their_dates(db):
+    def add(ticker, last_day, n, first_close):
+        days = pd.bdate_range(end=last_day, periods=n).strftime("%Y-%m-%d")
+        db.save_to_db(ticker, pd.DataFrame({
+            "date": days, "open": 1.0, "high": 1.0, "low": 1.0,
+            "close": [first_close + i for i in range(n)], "volume": 1,
+        }))
+
+    add("2330", "2020-06-12", 40, 100.0)
+    add("2317", "2026-12-18", 5, 50.0)
+    # A bar without a close, as older versions saved them, is no point and does not count as one.
+    conn = db.get_db_connection()
+    conn.executemany("INSERT INTO stock_history (ticker, date) VALUES (?, ?)",
+                     [("2330", "2020-06-15"), ("2317", "2026-12-21")])
+    conn.commit()
+    conn.close()
+
+    out = db.load_sparklines_from_db(["2330", "2317", "9999", "2330"], days=30)
+    assert set(out) == {"2330", "2317"}
+    assert [p["close"] for p in out["2330"]] == [110.0 + i for i in range(30)]
+    assert out["2330"][-1]["date"] == "2020-06-12"
+    assert [p["close"] for p in out["2317"]] == [50.0, 51.0, 52.0, 53.0, 54.0]
+
+
+def _use_list(db, stocks):
+    db._set_universe_cache(db._normalize_loaded(stocks), db.time.time())
+
+
+def test_search_finds_a_part_of_the_code_or_the_name(db):
+    _use_list(db, [
+        {"code": "1101", "name": "台泥", "market": "上市"},
+        {"code": "2330", "name": "台積電", "market": "上市"},
+        {"code": "5347", "name": "世界", "market": "上櫃"},
+        {"code": "6451", "name": "訊芯-KY", "market": "上市"},
+    ])
+    _add_scores("v4.1", 1, "2026-12-01 18:00:00", first=2330)
+    _add_scores("v4.1", 1, "2026-12-01 18:00:00", first=9330)  # no longer in the list
+
+    assert db.search_stocks_global("積電") == [{"ticker": "2330", "name": "台積電"}]
+    assert [r["ticker"] for r in db.search_stocks_global("台")] == ["2330", "1101"]  # stored data first
+    assert [r["ticker"] for r in db.search_stocks_global("33")] == ["2330", "9330"]
+    assert db.search_stocks_global("9330") == [{"ticker": "9330", "name": "9330"}]
+    assert [r["ticker"] for r in db.search_stocks_global("ky")] == ["6451"]
+    assert [r["ticker"] for r in db.search_stocks_global(" 2330.TW ")] == ["2330"]
+
+
+@pytest.mark.parametrize("query", ["%", "_", "2_30", "2%0", " "])
+def test_search_has_no_wildcards(db, query):
+    _use_list(db, [{"code": "2330", "name": "台積電", "market": "上市"}])
+    _add_scores("v4.1", 1, "2026-12-01 18:00:00", first=2330)
+    assert db.search_stocks_global(query) == []
+
+
+def test_search_returns_ten_stocks_with_the_exact_code_first(db):
+    _use_list(db, [{"code": "0050", "name": "元大台灣50", "market": "上市"}])
+    _add_scores("v4.1", 30, "2026-12-01 18:00:00", first=10050)
+    _add_scores("v4.1", 5, "2026-12-01 18:00:00", first=100500)
+    out = db.search_stocks_global("0050")
+    assert out[0] == {"ticker": "0050", "name": "元大台灣50"}
+    assert len(db.search_stocks_global("100")) == 10
+
+
+@pytest.mark.parametrize("source", ["list", "twstock"])
+def test_otc_suffix_covers_etfs_and_codes_with_a_letter(db, monkeypatch, source):
+    from types import SimpleNamespace
+
+    codes = {
+        "2330": ("股票", "上市"), "6488": ("股票", "上櫃"), "006201": ("ETF", "上櫃"),
+        "00679B": ("ETF", "上櫃"), "00631L": ("ETF", "上市"),
+    }
+    if source == "list":
+        monkeypatch.setattr(data, "twstock", None)
+        _use_list(db, [{"code": c, "name": c, "market": m, "kind": k} for c, (k, m) in codes.items()])
+    else:
+        monkeypatch.setattr(data, "twstock", SimpleNamespace(
+            codes={c: SimpleNamespace(type=k, market=m, name=c) for c, (k, m) in codes.items()}))
+
+    for code, (_kind, market) in codes.items():
+        assert db.get_ticker_suffix(code) == (".TWO" if market == "上櫃" else ".TW"), code
+    assert db.get_ticker_suffix("00679b") == ".TWO"
+    assert db.get_ticker_suffix("AAPL") == ""
+
+
+def test_without_any_list_the_next_attempt_waits_60_seconds(db, monkeypatch):
+    now = [1_000_000.0]
+    attempts = []
+
+    def slow_outage():
+        attempts.append(now[0])
+        now[0] += 90  # the wait counts from the end of an attempt, however long it took
+        return []
+
+    monkeypatch.setattr(data, "twstock", None)
+    monkeypatch.setattr(data, "_live_universe", slow_outage)
+    monkeypatch.setattr(data.time, "time", lambda: now[0])
+
+    for _ in range(15):  # one lookup per row of a list
+        assert db.get_stock_name("2330") is None
+    assert len(attempts) == 1
+    now[0] += 59
+    db.get_all_tw_stocks()
+    assert len(attempts) == 1
+    db.refresh_stock_universe(force=True)
+    assert len(attempts) == 2
+    now[0] += 60
+    db.get_all_tw_stocks()
+    assert len(attempts) == 3
+
+
+def test_a_fallback_list_does_not_replace_the_file_of_a_live_one(db, monkeypatch):
+    """The file counts as fresh for 24 h: a fallback in it would hide the live list for a day."""
+    import json
+    import os
+    from types import SimpleNamespace
+    import core.config
+
+    good = [{"code": "7777", "name": "新上市", "market": "上市", "kind": "股票"}]
+    with open(core.config.STOCK_LIST_CACHE, "w", encoding="utf-8") as f:
+        json.dump(good, f)
+    os.utime(core.config.STOCK_LIST_CACHE, (0, 0))
+    monkeypatch.setattr(data, "_live_universe", lambda: [])
+    monkeypatch.setattr(data, "twstock", SimpleNamespace(
+        codes={"2330": SimpleNamespace(type="股票", market="上市", name="台積電")}))
+
+    assert [s["code"] for s in db.get_all_tw_stocks()] == ["2330"]
+    assert [s["code"] for s in db.refresh_stock_universe(force=True)] == ["2330"]
+    with open(core.config.STOCK_LIST_CACHE, encoding="utf-8") as f:
+        assert json.load(f) == good
+
+    # Without twstock the file is the last resort, however old.
+    monkeypatch.setattr(data, "twstock", None)
+    monkeypatch.setattr(data, "_tw_stocks_cache", {"data": None, "last_updated": 0, "name_map": None})
+    assert [s["code"] for s in db.get_all_tw_stocks()] == ["7777"]
+
+
+def test_a_missing_twstock_is_logged():
+    """Names and OTC suffixes depend on it, so its absence must not be silent."""
+    import subprocess
+    import sys
+    import core.config
+
+    code = "import sys; sys.modules['twstock'] = None; import core.data"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=core.config.BASE_DIR)
+    assert out.returncode == 0, out.stderr
+    assert "WARNING: twstock cannot be imported" in out.stderr

@@ -1,16 +1,6 @@
-import sys
-import types
-
 import numpy as np
 import pandas as pd
 import pytest
-
-# Prevent heavy module side effects during import.
-fake_data = types.ModuleType('core.data')
-fake_data.get_all_tw_stocks = lambda: []
-fake_data.fetch_stock_data = lambda *args, **kwargs: pd.DataFrame()
-fake_data.load_from_db = lambda *args, **kwargs: pd.DataFrame()
-sys.modules['core.data'] = fake_data
 
 from backend import backtest
 
@@ -20,12 +10,14 @@ def _no_db_calendar(monkeypatch):
     """Every test in this module builds synthetic OHLC frames, so the run's `as_of` must come from
     those frames -- not from the developer's real storage.db.
 
-    Without this the module passes in isolation (its core.data stub has no get_db_connection, so
-    the DB path returns None) but fails in a full-suite run, where another module has imported the
-    real core.data and the DB calendar wins: a 2026 as_of against 2024 fixtures excludes every
-    ticker. An order-dependent test is worse than a failing one.
+    Without this the database's calendar wins: a 2026 as_of against 2024 fixtures excludes every
+    ticker.
     """
     monkeypatch.setattr(backtest, "resolve_as_of_date_from_db", lambda days_ago: None)
+    # The pool comes from the database as well; the tests name their stocks through the market list.
+    monkeypatch.setattr(backtest, "load_candidate_universe", lambda: backtest.get_all_tw_stocks())
+    # predict_prob is stubbed per test, so whether a model file exists here must not matter either.
+    monkeypatch.setattr(backtest, "is_model_available", lambda version=None: True)
 
 
 def test_run_time_machine_uses_entry_day_features_and_limit(monkeypatch):
@@ -187,12 +179,12 @@ def test_run_time_machine_uses_intraday_stop_before_target(monkeypatch):
 
 def test_run_time_machine_rejects_non_positive_days_ago():
     result = backtest.run_time_machine(days_ago=0, limit=1)
-    assert result["error"] == "days_ago must be > 0"
+    assert result["error_code"] == "bad_parameters"
 
 
 def test_run_time_machine_rejects_non_positive_limit():
     result = backtest.run_time_machine(days_ago=5, limit=0)
-    assert result["error"] == "limit must be > 0"
+    assert result["error_code"] == "bad_parameters"
 
 
 def test_run_time_machine_summary_best_stock_uses_highest_return(monkeypatch):
@@ -1036,8 +1028,9 @@ def test_a_refusal_is_counted_not_booked_as_a_low_score(monkeypatch):
     assert result["excluded_unscorable"] == 2, (
         "a stock the model refused to score was booked as a strategy rejection"
     )
-    # "No stocks met requirements" alone would read as "the strategy filtered everything out".
+    # "Nothing reached the threshold" would read as "the strategy filtered everything out".
     # The counts have to survive onto this branch or the reader cannot tell the two apart.
-    assert result["error"] == "No stocks met requirements"
+    assert result["error_code"] == "no_picks"
+    assert "無法為任何一檔" in result["error"]
     assert result["candidates_considered"] == 2
     assert result["excluded_no_price_rows"] == 0

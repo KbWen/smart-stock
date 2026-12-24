@@ -2,6 +2,9 @@ from typing import Any
 
 from backend.routes.sync import get_sync_status_snapshot
 from core.data import get_db_connection
+from core.logger import setup_logger
+
+logger = setup_logger("backend.system")
 
 
 class SystemRepository:
@@ -18,7 +21,8 @@ class SystemRepository:
             conn.execute("SELECT 1")
             return "ok", "connected"
         except Exception as e:
-            return "error", str(e)
+            logger.error("Database health check failed: %s", e)
+            return "error", "disconnected"
         finally:
             if conn:
                 conn.close()

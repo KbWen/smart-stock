@@ -25,7 +25,7 @@
 
 **Fix:**
 1. Restart the server — the sync lock resets on startup
-2. Check logs: `logs/backend.log` for the last error before hang
+2. Check logs: `logs/app.log` for the last error before hang
 3. Test connectivity: `python -c "import yfinance; print(yfinance.download('2330.TW', period='1d'))"`
 4. If `twstock` fails: `python -c "import twstock; print(twstock.codes.get('2330'))"`
 5. Reduce concurrency: set `CONCURRENCY_WORKERS=2` and retry
@@ -43,7 +43,7 @@ See **DB Runbook → Common Issues → DB Locked** (`docs/guides/db-operations.m
 **Cause:** Unhandled exception in a route handler. Details are logged server-side.
 
 **Fix:**
-1. Check `logs/backend.log` for the full traceback
+1. Check `logs/app.log` for the full traceback
 2. Set `LOG_LEVEL=DEBUG` to get more context
 3. Common causes: DB locked, model file missing, malformed data in DB
 
@@ -51,7 +51,7 @@ See **DB Runbook → Common Issues → DB Locked** (`docs/guides/db-operations.m
 
 ### Model loading fails silently (predictions all return null)
 
-**Symptom:** `GET /api/v4/sniper/candidates` returns empty or `ai_prob: 0` for all tickers.
+**Symptom:** `GET /api/v4/sniper/candidates` returns `ai_prob: null` for all tickers, and the dashboard shows N/A.
 
 **Causes and fixes:**
 
@@ -76,7 +76,7 @@ See **DB Runbook → Common Issues → DB Locked** (`docs/guides/db-operations.m
 | `/api/v4/meta` | 30 req/min |
 | `/api/backtest` | 20 req/min |
 
-**Fix:** Reduce request frequency, or for local dev set `RATE_LIMIT_DISABLED=true` (not implemented in production builds — restart server with slowapi removed for local stress testing).
+**Fix:** Wait up to a minute, or reduce the request frequency. There is no setting that turns the limits off; all of them are listed in `docs/guides/rate-limiting.md`.
 
 **If you are behind a reverse proxy and users hit 429s they did not earn:** every request looks like
 it comes from the proxy, so the whole user base shares one bucket. Set `TRUSTED_PROXY_COUNT` to the
@@ -95,8 +95,10 @@ identity.
 curl -X POST http://localhost:8000/api/smart_scan \
   -H "Content-Type: application/json" \
   -H "X-Requested-With: XMLHttpRequest" \
-  -d '["criteria1"]'
+  -d '["high_ai"]'
 ```
+
+The names it accepts are in [`docs/API_CONTRACT.md`](../API_CONTRACT.md); any other name is a 422.
 
 ---
 
@@ -136,7 +138,7 @@ curl -X POST http://localhost:8000/api/smart_scan \
 
 ### Training fails with insufficient data
 
-**Symptom:** `python backend/train_ai.py` exits with "Not enough rows for training".
+**Symptom:** `python backend/train_ai.py` exits with "Aborting training: no valid training data found".
 
 > Since 2026-09-02 training can also refuse for a different reason, with a different message:
 > `Aborting training: panel spans N distinct dates; a 20-day embargo ... needs at least 22`.
@@ -196,8 +198,7 @@ The `./data` directory on the host maps to `/app/data` inside the container wher
 
 | Log File | Content |
 |---------|---------|
-| `logs/backend.log` | API server, sync, scoring errors |
-| `logs/core.log` | Data fetch, analysis, AI model load |
+| `logs/app.log` | API server, sync, data fetch, AI model load; older parts are `app.log.1` to `app.log.5` |
 | stdout | Training progress, manage_models CLI output |
 
 Set `LOG_LEVEL=DEBUG` for verbose output.

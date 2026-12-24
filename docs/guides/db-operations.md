@@ -44,7 +44,7 @@ cp storage.db.bak.YYYYMMDD_HHMM storage.db
 
 ## Manual Migrations
 
-Migrations are applied inline in `core/data.py → init_db()` using `ALTER TABLE IF NOT EXISTS`. To apply migrations manually in a pinch:
+Migrations are applied inline in `core/data.py → init_db()` with `ALTER TABLE ... ADD COLUMN` for each column that is missing. To apply migrations manually in a pinch:
 
 ```bash
 sqlite3 storage.db
@@ -89,7 +89,7 @@ Re-run the full sync to repopulate:
 ```bash
 python backend/main.py --sync
 # Or trigger via API:
-curl -X POST http://localhost:8000/api/sync
+curl -X POST -H "X-Requested-With: XMLHttpRequest" http://localhost:8000/api/sync
 ```
 
 ### Stock Indicators Out of Date

@@ -4,24 +4,28 @@ This guide outlines the standard procedures for running and maintaining the Smar
 
 ## 1. Daily Routine (Automated)
 
-The most common operation is the daily data sync and score recalculation.
+The most common operation is the daily data sync, retraining and score recalculation.
 
 **Command:**
 
-```cmd
-daily_run.bat
+```bash
+./daily_run.sh      # macOS / Linux
+daily_run.bat       # Windows
 ```
 
 **What it does:**
 
 1. **Sync**: Fetches latest OHLCV data for 1000+ TWSE stocks (`backend/main.py --sync`).
-2. **Recalc**: Uses the existing AI model to compute V2 Indicators, Rise Scores, and new predictions for all stocks (`backend/recalculate.py`).
+2. **Train**: Retrains the AI ensemble on the synced history and activates it (`backend/train_ai.py`).
+3. **Recalc**: Uses that model to compute V2 Indicators, Rise Scores, and new predictions for all stocks (`backend/recalculate.py`).
+
+The script stops with exit code 1 at the first step that fails. Training also fails when there is too little history; in that case the scores that the sync saved stay in place.
 
 ## 2. Manual Operations
 
 ### A. Sync Data Only
 
-To fetch the latest prices without triggering a full recalc (useful for intraday checks):
+To fetch the latest prices and score each stock with the existing model, without retraining (useful for intraday checks):
 
 ```bash
 python backend/main.py --sync
@@ -37,7 +41,7 @@ python backend/recalculate.py
 
 ### C. Model Retraining (Ad-hoc)
 
-When strategy rules change or you want the model to absorb new market data, manually retrain:
+The daily script retrains every time. When strategy rules change in between, retrain manually:
 
 ```bash
 python backend/train_ai.py
@@ -71,7 +75,7 @@ If you modify any AI strategy parameters (e.g., `TARGET_GAIN`, `STOP_LOSS`, `MIN
 > [!WARNING]
 > You **MUST** complete two manual steps for the changes to take effect:
 >
-> 1. **Retrain the Model**: Run `python -c "from core.ai.trainer import train_and_save; from core.data import load_all; train_and_save(load_all())"` (or trigger a sync if data changed) to generate a new `model_sniper.pkl`.
+> 1. **Retrain the Model**: Run `python backend/train_ai.py` to generate a new `model_sniper.pkl`. A sync alone does not retrain.
 > 2. **Restart the Backend**: If `python backend/main.py` is currently running, you MUST terminate it (Ctrl+C) and restart it so it can load the new code and the new model into memory.
 
 ## 3. Frontend Development
@@ -117,7 +121,7 @@ Our development process utilizes the **Superpowers** framework for high-quality,
 2. **`/plan`**: Before any implementation, the Agent must produce a detailed execution plan (`implementation_plan.md`) for human review.
 3. **`/implement`**: Once the plan is approved, the Agent executes the changes in small, reversible steps.
 4. **`/review`**: Perform automated and manual reviews to ensure alignment with the **Engineering Constitution**.
-5. **`/test`**: Validate changes against the [Testing Protocol](TESTING_PROTOCOL.md) before final completion.
+5. **`/test`**: Validate changes against the [Testing Protocol](../.agentcortex/docs/TESTING_PROTOCOL.md) before final completion.
 
 ## 6. Logging & Troubleshooting
 

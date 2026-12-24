@@ -1,6 +1,11 @@
 import pandas as pd
 import numpy as np
 
+# Every selected filter must hold; of the selected signals, one is enough.
+FILTER_CONDITIONS = ('high_ai', 'vol_surge')
+SIGNAL_CONDITIONS = ('kd_gold', 'macd_bull', 'sma_cross')
+SMART_CONDITIONS = FILTER_CONDITIONS + SIGNAL_CONDITIONS
+
 def check_smart_conditions(df, ai_prob, conditions):
     """
     Checks if a stock meets a set of composite conditions.
@@ -33,7 +38,7 @@ def check_smart_conditions(df, ai_prob, conditions):
 
     # 2. Signals (Must Match AT LEAST ONE selected)
     # ---------------------------------------------
-    signal_conditions = [c for c in conditions if c in ['kd_gold', 'macd_bull', 'sma_cross']]
+    signal_conditions = [c for c in conditions if c in SIGNAL_CONDITIONS]
     
     # If no signals selected, we are done (passed filters)
     if not signal_conditions:

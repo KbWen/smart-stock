@@ -12,16 +12,14 @@ import threading
 import time
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 
 from backend.limiter import limiter
 from core import config as _cfg
 from core.ai import get_model_health, list_available_models
 from core.data import get_history_context, report_history_coverage
-from core.logger import setup_logger
 
 router = APIRouter()
-logger = setup_logger("backend.transparency")
 
 _RATE_TRANSPARENCY = "10/minute"
 
@@ -83,6 +81,7 @@ def _compute_transparency() -> dict:
 
     model: dict[str, Any] = {
         "status": health["status"],
+        "reason": health.get("reason"),
         "version": health["version"],
         "message": health["message"],
         "trained_at": entry.get("trained_at") or entry.get("timestamp"),
@@ -126,8 +125,4 @@ def _get_transparency_cached() -> dict:
 @router.get("/api/transparency")
 @limiter.limit(_RATE_TRANSPARENCY)
 def get_transparency(request: Request):
-    try:
-        return _get_transparency_cached()
-    except Exception as e:
-        logger.error("Transparency aggregation error: %s", e)
-        raise HTTPException(status_code=500, detail="Internal server error")
+    return _get_transparency_cached()
