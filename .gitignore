@@ -27,7 +27,13 @@ tw_stocks_analysis_refined.csv
 # OS
 .DS_Store
 Thumbs.db
-.claude/
+
+# Claude Code: the framework's agents, commands and settings.json are shared, so a fresh
+# clone has them. Everything else under .claude/ is per-operator state.
+.claude/*
+!.claude/agents/
+!.claude/commands/
+!.claude/settings.json
 
 # Logs
 logs/
@@ -80,8 +86,10 @@ docs/PROJECT_EXAMPLES.md
 # Third-party AI Tool Local State
 .openrouter/
 .claude-chat/
-.cursor/
 .antigravity/scratch/
+
+# Framework Tool Bytecode (framework namespace only; project policy untouched)
+.agentcortex/**/__pycache__/
 
 # End Agentic OS Template - Downstream Ignore Defaults
 

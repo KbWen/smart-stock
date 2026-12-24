@@ -16,6 +16,8 @@ It does NOT contain governance rules — those remain in `AGENTS.md`.
 
 ## 1. Workflow Trigger Map
 
+These tables hold inside a workflow, or when the user asks for the full flow. In a request without a command, do what the phrase says as `AGENTS.md §Agentic OS Runtime v1`, item 1, describes; of the tables only `/spec-intake` (several features at once), `/adr` and `/app-init` count then.
+
 > **Auto-suggest when** column: Present only in sections where phase-lifecycle or classification context can trigger the workflow without an explicit user phrase. Core Phase Workflows, Spec & Intake, Emergency & Fix, Testing Helpers, and Utility sections do not have this column — they are routed explicitly or through governance gates.
 
 ### Core Phase Workflows
@@ -23,7 +25,7 @@ It does NOT contain governance rules — those remain in `AGENTS.md`.
 | Phrases | Route |
 |---|---|
 | "help me design", "幫我規劃" | `/plan` |
-| "ship this", "上線吧" | `/ship` |
+| "ship this", "上線吧" | `/ship`; work without a Work Log: the commit rule in `AGENTS.md §Core Directives` (an `AGENTS.md` without that rule: `/ship`) |
 | "implement this", "開始寫", "動手做" | `/implement` |
 | "review this", "幫我看看", "code review" | `/review` |
 | "run tests", "跑測試", "verify" | `/test` |
@@ -129,7 +131,7 @@ It does NOT contain governance rules — those remain in `AGENTS.md`.
 | "debug", "除錯", "systematic debugging", "找 bug" | `systematic-debugging` |
 | "平行開發", "parallel agents", "dispatch subtasks" | `dispatching-parallel-agents` |
 | "subagent", "分派 agent", "multi-agent" | `subagent-driven-development` |
-| "完成前檢查", "verify before done", "completion check" | `verification-before-completion` |
+| "完成前檢查", "verify before done", "completion check" | 5-Gate in `shared-contracts.md §Verification Before Completion` — a contract, no skill load |
 | "用 worktree", "git worktree", "worktree 隔離" | `using-git-worktrees` |
 | "查文件", "check docs", "查官方文檔", "read the docs", "看文件再做" | `doc-lookup` |
 | _(auto; behavioral baseline for all non-trivial coding — plan/implement/review)_ | `karpathy-principles` |
@@ -138,9 +140,11 @@ It does NOT contain governance rules — those remain in `AGENTS.md`.
 
 ### 3a. Framework Skill Namespace & Downstream `custom-*` Reservation (Ref: ADR-005)
 
-The framework owns exactly these **14** skill names (do not reuse them for downstream-custom skills):
+The framework owns exactly these **13** skill names (do not reuse them for downstream-custom skills):
 
-`api-design`, `auth-security`, `database-design`, `dispatching-parallel-agents`, `doc-lookup`, `frontend-patterns`, `karpathy-principles`, `production-readiness`, `red-team-adversarial`, `subagent-driven-development`, `systematic-debugging`, `test-driven-development`, `using-git-worktrees`, `verification-before-completion`.
+`api-design`, `auth-security`, `database-design`, `dispatching-parallel-agents`, `doc-lookup`, `frontend-patterns`, `karpathy-principles`, `production-readiness`, `red-team-adversarial`, `subagent-driven-development`, `systematic-debugging`, `test-driven-development`, `using-git-worktrees`.
+
+Retired (do not reuse): `verification-before-completion` — its gates live in `shared-contracts.md §Verification Before Completion` (2026-12-22).
 
 **Reserved downstream namespace** — the framework guarantees it will **never** ship a skill whose name begins with `custom-`. Downstream projects (fork or clone) SHOULD name their own skills `custom-<name>` under `.agents/skills/custom-<name>/` (full body) + `.agent/skills/custom-<name>` (metadata). This guarantees:
 
@@ -160,7 +164,7 @@ The `⚡ ACX` runtime sentinel is **primary-emitted**. A harness-dispatched suba
 
 2. **Optional module ambiguity**: A phrase like "用 claude" requires clear delegation intent. Ambiguous phrasing (e.g., "can Claude do this?") does NOT trigger `/claude-cli`. Require explicit delegation request before routing to any optional module.
 
-3. **tiny-fix vs quick-win escalation**: Modifying `docs/specs/`, `docs/architecture/`, any file with `status: frozen`, `AGENTS.md`, `.agent/rules/*.md`, `.agent/config.yaml`, `.agentcortex/templates/*`, `.agentcortex/bin/validate.*`, or platform adapter entry files (`CLAUDE.md`, `GEMINI.md`) always escalates to quick-win minimum — even if fewer than 3 files are touched. (Authoritative rule in AGENTS.md §Agentic OS Runtime v1 rule 2.)
+3. **tiny-fix vs quick-win escalation**: Modifying `docs/specs/`, `docs/architecture/`, any file with `status: frozen`, `AGENTS.md`, `.agent/rules/*.md`, `.agent/config.yaml`, `.agentcortex/templates/*`, `.agentcortex/bin/validate.*`, or platform adapter entry files (`CLAUDE.md`, `GEMINI.md`) always escalates to quick-win minimum — even if fewer than 3 files are touched. (Canonical list: `engineering_guardrails.md §10.3`; mirrored in AGENTS.md §Agentic OS Runtime v1 rule 2 and bootstrap.md §0, kept in sync by `tests/guard/test_classification_escalation.py`.)
 
 4. **Skill vs workflow**: If a user's request matches both a skill phrase (§3) and a workflow route (§1), route to the workflow phase first and activate the skill within that phase. Skills do not replace phase routing.
 
@@ -183,17 +187,17 @@ All commands are dispatched per `AGENTS.md §Agentic OS Runtime v1` and execute 
 | Command | Workflow File | Classification Scope |
 |---|---|---|
 | `/bootstrap` | `.agent/workflows/bootstrap.md` | all non-tiny-fix |
-| `/plan` | `.agent/workflows/plan.md` | feature, architecture-change, quick-win |
+| `/plan` | `.agent/workflows/plan.md` | all non-tiny-fix |
 | `/implement` | `.agent/workflows/implement.md` | all non-tiny-fix |
-| `/review` | `.agent/workflows/review.md` | all non-tiny-fix |
-| `/test` | `.agent/workflows/test.md` | all non-tiny-fix |
+| `/review` | `.agent/workflows/review.md` | feature, architecture-change, hotfix (optional for quick-win) |
+| `/test` | `.agent/workflows/test.md` | feature, architecture-change, hotfix (optional for quick-win) |
 | `/ship` | `.agent/workflows/ship.md` | all non-tiny-fix |
 | `/spec-intake` | `.agent/workflows/spec-intake.md` | multi-feature spec input |
 | `/spec` | `.agent/workflows/spec.md` | spec writing |
 | `/app-init` | `.agent/workflows/app-init.md` | architecture/setup |
 | `/adr` | `.agent/workflows/adr.md` | architecture decisions |
 | `/hotfix` | `.agent/workflows/hotfix.md` | emergency fix |
-| `/handoff` | `.agent/workflows/handoff.md` | feature, architecture-change |
+| `/handoff` | `.agent/workflows/handoff.md` | handing unfinished work to another session or person |
 | `/research` | `.agent/workflows/research.md` | investigation |
 | `/brainstorm` | `.agent/workflows/brainstorm.md` | exploration |
 | `/audit` | `.agent/workflows/audit.md` | repo assessment |

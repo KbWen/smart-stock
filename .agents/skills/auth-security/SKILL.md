@@ -7,6 +7,10 @@ description: Secure authentication and authorization when credentials, sessions,
 
 # Auth & Security
 
+## Project rules
+
+None yet. `/app-init` or you add them here, one line each; from then on they are binding and win over `## Conventions`. Until then the existing code wins over `## Conventions`.
+
 ## When to Apply
 
 - **Classification**: ALL classifications that touch auth, permissions, user data, or session management
@@ -17,11 +21,11 @@ description: Secure authentication and authorization when credentials, sessions,
 
 This skill **extends** `.agent/rules/security_guardrails.md` with APP-specific auth patterns. The security guardrails handle OWASP scanning and secret detection. This skill handles auth architecture and implementation patterns.
 
-**Precedence**: security_guardrails.md > this skill. If conflict, security guardrails win.
+**Precedence**: security_guardrails.md > this skill, its `## Project rules` included. If conflict, security guardrails win.
 
 ## Conventions
 
-> **Customize after /app-init**: Replace these with your project's ADR auth decisions.
+> Defaults for what `## Project rules` and the existing code leave open. Neither lifts `security_guardrails.md` or a security item in `## Checklist` or `## Anti-Patterns`: on a clash keep the security item and say so.
 
 ### Authentication Flow (JWT Example)
 
@@ -118,15 +122,6 @@ During /test:
 - [ ] Test: rate limit triggers after N failures
 - [ ] Test: password change invalidates old tokens
 
-## Heading-Scoped Read Note
-
-For phase-entry loading, read only:
-- `When to Apply`
-- `Relationship to Security Guardrails`
-- `Checklist`
-
-Load `Conventions`, `Anti-Patterns`, and `References` on full read or cache miss only.
-
 ## Anti-Patterns
 
 - **JWT in localStorage**: Vulnerable to XSS. Use httpOnly cookies or in-memory only.
@@ -141,7 +136,7 @@ Load `Conventions`, `Anti-Patterns`, and `References` on full read or cache miss
 
 ## References
 
-- Project ADR: `docs/adr/ADR-002-project-architecture.md` § Auth & Security
+- Project ADR: `docs/adr/ADR-00N-project-architecture.md` § Auth & Security
 - Security guardrails: `.agent/rules/security_guardrails.md` (A01, A02, A07 — primary references)
 - Red team skill: `.agents/skills/red-team-adversarial/SKILL.md` (auth bypass testing)
 - Spec template: `.agentcortex/templates/spec-app-feature.md` § Auth & Permissions

@@ -11,8 +11,12 @@ $ErrorActionPreference = 'Stop'
 # caller's live session, so it is saved here and restored in the matching `finally` at
 # the end of the file -- never set-and-leave, which would mutate console state after exit.
 $acxPreviousOutputEncoding = [Console]::OutputEncoding
+# (#211) Python tools would print in the console code page, which the UTF-8 decoding set
+# below turns into mojibake; make them print UTF-8. Restored in the same `finally`.
+$acxPreviousPythonIoEncoding = $env:PYTHONIOENCODING
 try {
     [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+    $env:PYTHONIOENCODING = 'utf-8'
 
 function Normalize-PathString {
     param([Parameter(Mandatory = $true)][string]$Path)
@@ -209,6 +213,43 @@ function Invoke-PythonCheck {
         Add-Result -Level 'FAIL' -Message $Label
     }
     Show-IndentedOutput -Text $output
+}
+
+# Without Python: the steps a shipped Work Log has no PASS receipt for. Finds the class and the receipts
+# where check_gate_progression.py finds them. The order, a review without a fresh implement after
+# NOT READY and a reclassified log need that tool.
+function Get-MissingReceipts {
+    param([string]$Content)
+    $class = [regex]::Match($Content, '(?m)^(?:-[ \t]+(?:\*\*)?[Cc]lassification(?:\*\*)?[ \t]*:[ \t]+|\|[ \t]*(?:\*\*)?[Cc]lassification(?:\*\*)?[ \t]*\|[ \t]*)`?([a-zA-Z][\w-]*)')
+    if (-not $class.Success) {
+        $front = [regex]::Match($Content, '(?s)\A\uFEFF?---[ \t]*\r?\n(.*?)\n---').Groups[1].Value
+        $class = [regex]::Match($front, '(?im)^classification[ \t]*:[ \t]*["''`]?([a-zA-Z][\w-]*)')
+    }
+    $steps = switch ($class.Groups[1].Value) {
+        'tiny-fix'  { @() }
+        'quick-win' { @('bootstrap', 'plan', 'implement') }
+        default     { @('bootstrap', 'plan', 'implement', 'review', 'test') }
+    }
+    if (-not $steps) { return }
+    # Receipts inside HTML comments or code fences do not count.
+    $plain = [regex]::Replace($Content, '(?s)<!--.*?-->', '')
+    $plain = [regex]::Replace($plain, '(?ms)^ {0,3}(?:`{3,}|~{3,}).*?^ {0,3}(?:`{3,}|~{3,})[^\n]*', '')
+    $evidence = [regex]::Match($plain, '(?ms)^## Gate Evidence.*?(?=^## |\z)').Value
+    if ($evidence -notmatch '(?mi)^(?:`?- )?gate:[ \t]*ship[ \t]*\|') { return }
+    $steps | Where-Object { $evidence -notmatch ('(?mi)^(?:`?- )?gate:[ \t]*' + $_ + '[ \t]*\|(?:[^\r\n]*\|)?[ \t]*verdict:[ \t]*PASS[ \t`]*(?:\||\r?$)') }
+}
+
+# Windows PowerShell 5.1 turns a redirected native stderr line into a terminating
+# error under $ErrorActionPreference = 'Stop' (pwsh 7 does not), so a git probe that
+# is expected to fail -- not a repo, no origin remote, an unresolvable SHA, a detached
+# HEAD -- aborted the whole run with no Summary. Probe through this instead: stderr is
+# dropped; stdout and $LASTEXITCODE come back as usual. Quote a `--` argument ('--'): a
+# bare -- is consumed by PowerShell's parameter binder and never reaches $args.
+function Invoke-GitQuiet {
+    $previousErrorActionPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { & git @args 2>$null }
+    finally { $ErrorActionPreference = $previousErrorActionPreference }
 }
 
 $script:PassCount = 0
@@ -478,17 +519,29 @@ if (Test-Path -Path $archiveIndexJsonl -PathType Leaf) {
 # WARN, not FAIL: a genuine historical dangling ref cannot be cleanly removed
 # (append-only chain + git witness forbid entry deletion), so this SURFACES the
 # gap for review rather than blocking. Capability-by-presence; needs Python.
-if ((Test-Path -Path $archiveIndexJsonl -PathType Leaf) -and $script:PythonCommand) {
-    # Pass the path as an argv (sys.argv[1]), NOT interpolated into the Python
-    # source — a repo path containing an apostrophe (e.g. C:\Users\O'Brien\...)
-    # would otherwise produce an unterminated string literal, crash the child,
-    # and (via the empty-output default below) silently mask a dangling ref to
-    # PASS on Windows. Mirror of validate.sh, which already uses argv.
-    $indexRefsOut = (& $script:PythonCommand.Source -c @"
+# The directory is the type: a final log lives in the archive ROOT (/ship §3),
+# while archive/work/ holds /handoff §6 compaction fragments that may share a
+# final log's basename, so a fragment never satisfies an entry. The Python below
+# is byte-identical to validate.sh's (tests/ci/test_archive_name_collisions.py)
+# and prints detail lines, then a final `LEVEL|message` line, or `error`.
+if (Test-Path -Path $archiveIndexJsonl -PathType Leaf) {
+    if ($script:PythonCommand) {
+        # Pass the path as an argv (sys.argv[1]), NOT interpolated into the Python
+        # source — a repo path containing an apostrophe (e.g. C:\Users\O'Brien\...)
+        # would otherwise produce an unterminated string literal, crash the child,
+        # and (via the empty-output default below) silently mask a dangling ref to
+        # PASS on Windows. Mirror of validate.sh, which already uses argv.
+        # Local 'Continue': under 'Stop', Windows PowerShell 5.1 turns a redirected
+        # native stderr line into a terminating error and aborts the whole run.
+        $indexRefsPrevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $indexRefsOut = (& $script:PythonCommand.Source -c @'
 import json, os, sys
 idx = sys.argv[1]
 archive = os.path.dirname(os.path.abspath(idx))
 missing = []
+misplaced = []
 seen = 0
 try:
     with open(idx, encoding='utf-8') as fh:
@@ -498,35 +551,54 @@ try:
                 continue
             try:
                 entry = json.loads(line)
-            except Exception:
+            except ValueError:
                 continue
-            log = entry.get('log')
-            if not log:
+            log = entry.get('log') if isinstance(entry, dict) else None
+            if not isinstance(log, str) or not log:
                 continue
             seen += 1
-            cands = [os.path.join(archive, log), os.path.join(archive, 'work', log)]
-            if not any(os.path.exists(c) for c in cands):
+            if os.path.exists(os.path.join(archive, log)):
+                continue
+            if os.path.exists(os.path.join(archive, 'work', log)):
+                misplaced.append(log)
+            else:
                 missing.append(log)
-except OSError:
+except Exception:
     print('error')
-    raise SystemExit(0)
-print(('missing:' + ','.join(missing)) if missing else ('ok:%d' % seen))
-"@ $archiveIndexJsonl 2>$null | Out-String).Trim()
-    if ($indexRefsOut -like 'missing:*') {
-        $dangling = $indexRefsOut.Substring('missing:'.Length)
-        $danglingCount = @($dangling -split ',' | Where-Object { $_ -ne '' }).Count
-        Write-Output "  INDEX.jsonl references $danglingCount file(s) not present on disk: $dangling"
-        $indexRefsLevel = 'WARN'
-        $indexRefsMsg = "INDEX.jsonl referenced logs missing on disk: $danglingCount (dangling audit reference)"
-    } elseif ($indexRefsOut -like 'ok:*') {
-        $indexRefsLevel = 'PASS'
-        $indexRefsMsg = "INDEX.jsonl referenced logs all present on disk ($($indexRefsOut.Substring('ok:'.Length)) checked)"
+    sys.exit(0)
+verdict = []
+if missing:
+    print('  INDEX.jsonl references %d file(s) not present on disk: %s' % (len(missing), ','.join(missing)))
+    verdict.append('INDEX.jsonl referenced logs missing on disk: %d (dangling audit reference)' % len(missing))
+if misplaced:
+    print('  INDEX.jsonl references %d log(s) found only under archive/work/, the compaction-fragment directory; move each final log to the archive root: %s' % (len(misplaced), ','.join(misplaced)))
+    verdict.append('INDEX.jsonl referenced logs not in the archive root: %d (found only under archive/work/)' % len(misplaced))
+if verdict:
+    print('WARN|' + '; '.join(verdict))
+else:
+    print('PASS|INDEX.jsonl referenced logs all present on disk (%d checked)' % seen)
+'@ $archiveIndexJsonl 2>$null | Out-String).TrimEnd()
+            $indexRefsRc = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $indexRefsPrevEap
+        }
+        $indexRefsLines = @($indexRefsOut -split "`r?`n")
+        # A child that exited nonzero did not finish: it must not supply a verdict.
+        if ($indexRefsRc -eq 0 -and $indexRefsLines[-1] -match '^(PASS|WARN)\|(.*)$') {
+            $indexRefsLevel = $Matches[1]
+            $indexRefsMsg = $Matches[2]
+            if ($indexRefsLines.Count -gt 1) { $indexRefsLines[0..($indexRefsLines.Count - 2)] | ForEach-Object { Write-Output $_ } }
+        } else {
+            # `error` or empty output = the check did not run; never report it as a PASS.
+            $indexRefsLevel = 'WARN'
+            $indexRefsMsg = 'INDEX.jsonl referenced-file check did not run (python error or empty output) -- verify manually'
+        }
+    } elseif ($NoPython) {
+        $indexRefsLevel = 'SKIP'
+        $indexRefsMsg = 'INDEX.jsonl referenced-file check -- python checks disabled (--NoPython)'
     } else {
-        # Empty/unrecognized output = the child could not run (not a clean 'ok').
-        # WARN rather than silently defaulting to PASS, so a check that failed to
-        # execute cannot mask a dangling reference.
-        $indexRefsLevel = 'WARN'
-        $indexRefsMsg = 'INDEX.jsonl referenced-file check did not run (python error or empty output) -- verify manually'
+        $indexRefsLevel = 'SKIP'
+        $indexRefsMsg = 'INDEX.jsonl referenced-file check -- python unavailable'
     }
     Add-Result -Level $indexRefsLevel -Message $indexRefsMsg
 }
@@ -543,17 +615,17 @@ $indexRel = '.agentcortex/context/archive/INDEX.jsonl'
 if (Test-Path -Path $archiveIndexJsonl -PathType Leaf) {
     $gitPresent = [bool](Get-Command git -ErrorAction SilentlyContinue)
     $isRepo = $false
-    if ($gitPresent) { git -C $root rev-parse --git-dir *> $null; $isRepo = ($LASTEXITCODE -eq 0) }
+    if ($gitPresent) { Invoke-GitQuiet -C $root rev-parse --git-dir | Out-Null; $isRepo = ($LASTEXITCODE -eq 0) }
     if (-not $gitPresent -or -not $isRepo) {
         Add-Result -Level 'WARN' -Message 'INDEX.jsonl append-only witness -- git unavailable or not a git repo'
     } else {
-        git -C $root rev-parse --verify -q origin/main *> $null
-        if ($LASTEXITCODE -ne 0) { git -C $root fetch -q --depth=1 origin main *> $null }
-        $witnessBase = (git -C $root merge-base origin/main HEAD 2>$null | Select-Object -First 1)
+        Invoke-GitQuiet -C $root rev-parse --verify -q origin/main | Out-Null
+        if ($LASTEXITCODE -ne 0) { Invoke-GitQuiet -C $root fetch -q --depth=1 origin main | Out-Null }
+        $witnessBase = (Invoke-GitQuiet -C $root merge-base origin/main HEAD | Select-Object -First 1)
         if (-not $witnessBase) {
             Add-Result -Level 'WARN' -Message 'INDEX.jsonl append-only witness -- no merge-base with origin/main (offline, no remote, or unrelated history)'
         } else {
-            git -C $root cat-file -e "${witnessBase}:$indexRel" 2>$null
+            Invoke-GitQuiet -C $root cat-file -e "${witnessBase}:$indexRel" | Out-Null
             if ($LASTEXITCODE -ne 0) {
                 Add-Result -Level 'WARN' -Message 'INDEX.jsonl append-only witness -- not present at merge-base (new log surface)'
             } else {
@@ -639,11 +711,11 @@ if (-not (Test-Path -Path $lifecycleUpdater -PathType Leaf)) {
 # bash check. The validator pair self-excludes.
 $gitPresentMarkers = [bool](Get-Command git -ErrorAction SilentlyContinue)
 $isRepoMarkers = $false
-if ($gitPresentMarkers) { git -C $root rev-parse --git-dir *> $null; $isRepoMarkers = ($LASTEXITCODE -eq 0) }
+if ($gitPresentMarkers) { Invoke-GitQuiet -C $root rev-parse --git-dir | Out-Null; $isRepoMarkers = ($LASTEXITCODE -eq 0) }
 if (-not $gitPresentMarkers -or -not $isRepoMarkers) {
     Add-Result -Level 'WARN' -Message 'merge-conflict marker scan -- git unavailable or not a git repo'
 } else {
-    $conflictMarkerHits = git -C $root grep -I -n -E '^(<<<<<<< |>>>>>>> )' -- . ':(exclude).agentcortex/bin/validate.sh' ':(exclude).agentcortex/bin/validate.ps1' ':(exclude)tests/guard/test_conflict_markers.py' 2>$null
+    $conflictMarkerHits = Invoke-GitQuiet -C $root grep -I -n -E '^(<<<<<<< |>>>>>>> )' '--' . ':(exclude).agentcortex/bin/validate.sh' ':(exclude).agentcortex/bin/validate.ps1' ':(exclude)tests/guard/test_conflict_markers.py' 
     if ($conflictMarkerHits) {
         Add-Result -Level 'FAIL' -Message 'unresolved merge-conflict markers in tracked files'
         Show-IndentedOutput -Text ($conflictMarkerHits | Out-String)
@@ -787,12 +859,12 @@ Test-ContainsLiteral -Path (Join-NormalPath $workflowsDir 'bootstrap.md') -Patte
 # ADR-009: bootstrap MUST ship the kb-consult scope-detected row (§3.6 / §1b knowledge_sources). Structural only; consult quality is honor-system.
 Test-ContainsLiteral -Path (Join-NormalPath $workflowsDir 'bootstrap.md') -Pattern 'kb-consult' -SuccessMessage 'bootstrap ships KB-consult scope-detected row (ADR-009)' -FailureMessage 'bootstrap missing KB-consult scope-detected row (ADR-009)'
 # ADR-007: a present downstream-capabilities.yaml MUST be schema gate-safe (rejected, not clamped).
+# --root: the tool checks the file config.yaml §downstream_capabilities.path names (#190).
 $capValidator = Join-NormalPath $root '.agentcortex/tools/validate_downstream_capabilities.py'
-$capFile = Join-NormalPath $root '.agentcortex/context/private/downstream-capabilities.yaml'
 if (Test-Path $capValidator) {
     # python-present + gate-unsafe -> FAIL (CI always has python); no-python -> WARN
     # (advisory; bootstrap §1b agent-discipline is the runtime guarantee there).
-    Invoke-PythonCheck -Label 'downstream-capabilities gate-safety' -MissingPythonLevel 'WARN' -ScriptPath $capValidator -Arguments @($capFile)
+    Invoke-PythonCheck -Label 'downstream-capabilities gate-safety' -MissingPythonLevel 'WARN' -ScriptPath $capValidator -Arguments @('--root', $root)
 } else {
     Add-Result -Level 'SKIP' -Message 'downstream-capabilities gate-safety -- validator not deployed (safe to ignore)'
 }
@@ -814,6 +886,10 @@ Invoke-PythonCheck -Label 'ssot section caps (ship history + spec index)' -Missi
 # entries missing a ship-time marker). WARN-tier / never-FAIL (tool ALWAYS exits 0);
 # silent no-op until a fork sets document_lifecycle.decision_disposition_since.
 Invoke-PythonCheck -Label 'decision disposition (archived work logs)' -MissingPythonLevel 'WARN' -ScriptPath (Join-NormalPath $root '.agentcortex/tools/check_decision_disposition.py') -Arguments @('--root', $root)
+# ADR-006: test evidence freshness (docs/specs/test-evidence-freshness.md); opt-in by a
+# recorded `Test run:` line. FAIL on a failed run before a PASS receipt, or on code changed
+# after the latest run once a ship receipt exists.
+Invoke-PythonCheck -Label 'test evidence freshness (current-branch work log)' -MissingPythonLevel 'WARN' -ScriptPath (Join-NormalPath $root '.agentcortex/tools/record_test_run.py') -Arguments @('check', '--root', $root)
 # ADR-006: advisory Work Log `## External References` existence check (Spec/ADR
 # referents must exist on disk; PR/Issue referents are format-checked only, no
 # network call). WARN-tier / never-FAIL (tool ALWAYS exits 0); silent no-op when
@@ -1060,7 +1136,6 @@ else {
         '*.acx-incoming',
         '.openrouter/',
         '.claude-chat/',
-        '.cursor/',
         '.antigravity/scratch/',
         '# End Agentic OS Template - Downstream Ignore Defaults'
     )) {
@@ -1216,6 +1291,7 @@ if (Test-Path -Path $worklogDir -PathType Container) {
     $checkpointMissing = 0
     $checkpointViolationList = New-Object System.Collections.Generic.List[string]
     $gateEvidenceMissing = 0
+    $gateEvidenceMissingList = New-Object System.Collections.Generic.List[string]
     $legacyGateEvidenceMissing = 0
     $gateProgressionIllegal = 0
     $phaseSummaryMissing = 0
@@ -1233,40 +1309,6 @@ if (Test-Path -Path $worklogDir -PathType Container) {
     $adrCoverageUndocumented = 0
     $currentBranchGateFail = 0
     $currentBranchGateFailList = New-Object System.Collections.Generic.List[string]
-    # Legal phase transitions for gate evidence validation (classification-aware)
-    # quick-win / unknown: implement can go directly to ship (fast path)
-    $legalDefault = @{
-        'bootstrap' = @('plan')
-        'plan'      = @('implement')
-        'implement' = @('review','test','ship')
-        'review'    = @('implement','test','ship')
-        'test'      = @('ship','implement')
-        'handoff'   = @('ship','retro')
-        'ship'      = @()
-    }
-    # feature / architecture-change: must go through review+test+handoff; no shortcuts
-    $legalStrict = @{
-        'bootstrap' = @('plan')
-        'plan'      = @('implement')
-        'implement' = @('review','test')
-        'review'    = @('implement','test')
-        'test'      = @('handoff','implement')
-        # 'implement' = HANDEDOFF->IMPLEMENTING reverse edge (state_machine.md §Allowed
-        # Transitions: "ship Entry Condition fail; code change required"); the loop must
-        # then re-run review->test->handoff, still enforced by the stale-review check.
-        'handoff'   = @('ship','retro','implement')
-        'ship'      = @()
-    }
-    # hotfix: must review+test but handoff is optional (goes test->ship directly)
-    # plan is always required per engineering_guardrails.md §10.2 — no implement shortcut
-    $legalHotfix = @{
-        'bootstrap' = @('plan')
-        'plan'      = @('implement')
-        'implement' = @('review','test')
-        'review'    = @('implement','test')
-        'test'      = @('ship','implement')
-        'ship'      = @()
-    }
     # AC-6: resolve current-branch worklog key once (slash→dash normalization).
     $curKey = ''
     try {
@@ -1274,13 +1316,13 @@ if (Test-Path -Path $worklogDir -PathType Container) {
         if ($gitAvailable) {
             # Use symbolic-ref --short first: works on empty repos (no commits yet).
             # Fall back to rev-parse --abbrev-ref for detached-HEAD scenarios.
-            $curBranch = & git -C $root symbolic-ref --short HEAD 2>$null
+            $curBranch = Invoke-GitQuiet -C $root symbolic-ref --short HEAD
             if ($LASTEXITCODE -ne 0 -or -not $curBranch) {
-                $curBranch = & git -C $root rev-parse --abbrev-ref HEAD 2>$null
+                $curBranch = Invoke-GitQuiet -C $root rev-parse --abbrev-ref HEAD
             }
             if ($LASTEXITCODE -eq 0 -and $curBranch -and $curBranch -ne 'HEAD') {
                 # F10 (2026-07-11 receipt-integrity audit): apply the canonical
-                # Work Log key normalization (bootstrap.md:123-131) in full —
+                # Work Log key normalization (bootstrap.md §1 step 2) in full —
                 # (1) chars outside [a-zA-Z0-9._-] -> '-', (2) collapse '-'
                 # runs, (3) strip leading/trailing '-'/'.', (4) lowercase,
                 # (5) truncate to 100 chars. Previously this only replaced '/'
@@ -1313,17 +1355,6 @@ if (Test-Path -Path $worklogDir -PathType Container) {
                 $isCurrentBranch = $true
             }
         }
-        # Select legal-transition dict based on classification (accept list and table form)
-        $wlClassForGates = ''
-        $wlClassForGatesMatch = [regex]::Match($content, '(?m)^-\s+(?:\*\*)?[Cc]lassification(?:\*\*)?\s*:\s+`?([a-zA-Z][\w-]*)`?')
-        if (-not $wlClassForGatesMatch.Success) {
-            $wlClassForGatesMatch = [regex]::Match($content, '(?m)^\|\s*(?:\*\*)?[Cc]lassification(?:\*\*)?\s*\|\s*`?([a-zA-Z][\w-]*)')
-        }
-        if ($wlClassForGatesMatch.Success) { $wlClassForGates = $wlClassForGatesMatch.Groups[1].Value.ToLower() }
-        $legalTransitions = if ($wlClassForGates -in @('feature','architecture-change')) { $legalStrict }
-                            elseif ($wlClassForGates -eq 'hotfix') { $legalHotfix }
-                            elseif ($wlClassForGates -in @('quick-win','tiny-fix')) { $legalDefault }
-                            else { $legalStrict }  # H1 fail-closed: unknown → strictest transitions
         $createdDate = ''
         # Accept list (bold-optional, backtick-optional) OR table form — the
         # template emits plain/backtick, not bold; a bold-only parser disabled the
@@ -1375,7 +1406,7 @@ if (Test-Path -Path $worklogDir -PathType Container) {
                         $checkpointMissing++
                         $checkpointViolationList.Add("  invalid Checkpoint SHA value ('$cpVal') in $($wl.Name)")
                     } elseif ($isCurrentBranch) {
-                        & git -C $root rev-parse --verify "$cpVerify^{commit}" 2>$null | Out-Null
+                        Invoke-GitQuiet -C $root rev-parse --verify "$cpVerify^{commit}" | Out-Null
                         if ($LASTEXITCODE -ne 0) {
                             $checkpointMissing++
                             $checkpointViolationList.Add("  unresolvable Checkpoint SHA ('$cpVerify') in $($wl.Name) (git rev-parse --verify failed)")
@@ -1414,7 +1445,7 @@ if (Test-Path -Path $worklogDir -PathType Container) {
                     $checkpointMissing++
                     $checkpointViolationList.Add("  invalid Diff Base SHA value ('$dbVal') in $($wl.Name)")
                 } elseif ($isCurrentBranch) {
-                    & git -C $root rev-parse --verify "$dbVerify^{commit}" 2>$null | Out-Null
+                    Invoke-GitQuiet -C $root rev-parse --verify "$dbVerify^{commit}" | Out-Null
                     if ($LASTEXITCODE -ne 0) {
                         $checkpointMissing++
                         $checkpointViolationList.Add("  unresolvable Diff Base SHA ('$dbVerify') in $($wl.Name) (git rev-parse --verify failed)")
@@ -1430,6 +1461,7 @@ if (Test-Path -Path $worklogDir -PathType Container) {
                 # missing gate evidence cannot legitimately be pre-Runtime-v4 —
                 # deny the legacy WARN downgrade and treat as a FAIL-tier miss.
                 $gateEvidenceMissing++
+                $gateEvidenceMissingList.Add("  $($wl.Name): no ## Gate Evidence section")
             }
         } elseif ($content -notmatch '(?mi)^(`?- )?gate:.*verdict:') {
             if ($isLegacyGateEvidenceLog -and -not $isCurrentBranch) {
@@ -1439,173 +1471,15 @@ if (Test-Path -Path $worklogDir -PathType Container) {
                 # missing gate evidence cannot legitimately be pre-Runtime-v4 —
                 # deny the legacy WARN downgrade and treat as a FAIL-tier miss.
                 $gateEvidenceMissing++
+                $gateEvidenceMissingList.Add("  $($wl.Name): ## Gate Evidence has no receipt line")
             }
         } else {
-            # Parse gate receipts: only PASS verdicts are forward transitions;
-            # NOT READY / FAIL receipts are reverse edges and must be excluded.
-            # supporting workflows are out-of-band — exclude to avoid false illegal-transition flags.
-            # H4: count STRUCTURED reclassification records in Drift Log (count-based, not position-based)
-            # Requires: Reclassif* <sep> ... -> — rejects prose mentions like "considered but rejected"
-            $reclassifyCount = 0
-            $inDrift = $false
-            foreach ($line in ($content -split "\r?\n")) {
-                if ($line -match '^## Drift Log') { $inDrift = $true; continue }
-                if ($inDrift -and $line -match '^## ') { break }
-                if ($inDrift) {
-                    $rm = [regex]::Match($line, '\bReclassif\w*\s*[:\-]\s*([\w-]+)\s*->\s*([\w-]+)')
-                    if ($rm.Success -and $rm.Groups[1].Value.ToLower() -ne $rm.Groups[2].Value.ToLower()) { $reclassifyCount++ }
-                }
-            }
-            $resetsUsed = 0
-            # T48/T154/T175/T178/T241/T181/T242/T243: section-scoped gate parsing with full
-            # fence/comment injection protection. T244: tracking runs on EVERY line.
-            # T247: masked receipt tracking in main loop (replaces post-loop raw-rescan
-            # which had false-positives on lone-## inside fences and multiple-section
-            # ambiguity, and false-negatives on indented receipts inside fences).
-            $receiptRe = '(?i)^(?:`?- )?gate:\s*\w+\s*\|'
-            # Inside fences lines may be indented; allow leading whitespace for masked-receipt detection
-            $maskedReceiptRe = '(?i)^\s*(?:`?- )?gate:\s*\w+\s*\|'
-            $inGateEvidenceSection = $false
-            $gateEvidenceSeen = $false
-            $maskedReceiptInSection = $false  # T247
-            $inCodeFence = $false
-            $inHtmlComment = $false
-            $gateLines = [System.Collections.Generic.List[string]]::new()
-            foreach ($line in ($content -split "\r?\n")) {
-                $wasInFence = $inCodeFence
-                if ($line -match '^ {0,3}(`{3,}|~{3,})') { $inCodeFence = -not $inCodeFence }
-                $wasInComment = $inHtmlComment
-                foreach ($cm in [regex]::Matches($line, '<!--|-->')) { $inHtmlComment = ($cm.Value -eq '<!--') }
-                $masked = ($wasInFence -or $inCodeFence) -or ($wasInComment -or $inHtmlComment)
-                if ($line -match '^## Gate Evidence' -and -not $gateEvidenceSeen -and -not $inCodeFence -and -not $inHtmlComment) { $inGateEvidenceSection = $true; $gateEvidenceSeen = $true; continue }
-                if ($inGateEvidenceSection -and $line -match '^## ' -and -not $masked) { $inGateEvidenceSection = $false; continue }
-                if ($inGateEvidenceSection) {
-                    if ($masked) {
-                        if ($line -match $maskedReceiptRe) { $maskedReceiptInSection = $true }
-                    } else {
-                        $gateLines.Add($line)
-                    }
-                }
-            }
-            # T243: fail-closed if heading exists but was suppressed (fence/comment blocked recognition)
-            if (-not $gateEvidenceSeen) {
-                if (($content -split "\r?\n") | Where-Object { $_ -match '^## Gate Evidence' }) {
-                    Write-Output 'incomplete:gate-evidence-suppressed (unclosed fence or HTML comment above ## Gate Evidence -- validate manually)'
-                    $gateProgressionIllegal++; continue
-                }
-            }
-            # T245: fail-closed if fence/comment left unclosed INSIDE Gate Evidence
-            if ($inCodeFence -or $inHtmlComment) {
-                Write-Output 'incomplete:unterminated-fence-or-comment (unclosed code fence or HTML comment in ## Gate Evidence -- validate manually)'
-                $gateProgressionIllegal++; continue
-            }
-            # T247: no unmasked receipt but at least one was masked — targeted error
-            $unmaskedReceipt = $gateLines | Where-Object { $_ -match $receiptRe } | Select-Object -First 1
-            if ($gateEvidenceSeen -and -not $unmaskedReceipt -and $maskedReceiptInSection) {
-                Write-Output 'incomplete:receipts-in-fence (Gate Evidence has receipt-format lines but all are inside code fences or HTML comments -- move receipts out of code blocks)'
-                $gateProgressionIllegal++; continue
-            }
-            $gateList = [System.Collections.Generic.List[string]]::new()
-            $hasShipReceipt = $false  # H3: track ANY ship receipt regardless of verdict
-            $reviewNotReady = $false  # track pending re-review after NOT READY reverse edge
-            $hadNotReady = $false  # sticky: a review NOT READY reverse edge occurred (for remediation hint)
-            foreach ($line in $gateLines) {
-                $gm = [regex]::Match($line, '(?i)^(?:`?- )?gate:\s*(\w+)\s*\|')
-                if ($gm.Success) {
-                    $gPhase = $gm.Groups[1].Value.ToLower()
-                    # H3: record ship presence BEFORE verdict filter
-                    if ($gPhase -eq 'ship') { $hasShipReceipt = $true }
-                    # supporting workflows are out-of-band
-                    if ($gPhase -in @('retro','research','brainstorm','decide','audit','govern-audit')) { continue }
-                    if ($line -match '(?i)\|[^|]*Verdict:\s*PASS(\s*\||$)') {
-                        # PASS: clear pending re-review flag if this is review
-                        if ($gPhase -eq 'review') { $reviewNotReady = $false }
-                        # H4: Reclassification reset — one reset per structured drift record
-                        if ($gPhase -eq 'bootstrap' -and $gateList.Count -gt 0 -and $reclassifyCount -gt $resetsUsed) {
-                            $gateList.Clear()
-                            $resetsUsed++
-                        }
-                        $gateList.Add($gPhase)
-                    } else {
-                        # NOT READY / FAIL review: discard preceding implement (reverse-edge pop)
-                        if ($gPhase -eq 'review' -and $gateList.Count -gt 0 -and $gateList[$gateList.Count - 1] -eq 'implement') {
-                            $gateList.RemoveAt($gateList.Count - 1)
-                            $reviewNotReady = $true
-                            $hadNotReady = $true  # remember for the re-review remediation hint below
-                        }
-                    }
-                }
-            }
-            $gates = @($gateList)
-            # Completeness check first — valid even with 1 gate (avoids early-return bypass)
-            $gateSet = @{}
-            foreach ($g in $gates) { $gateSet[$g] = $true }
-            # H3: completeness triggers on ANY ship receipt, not just PASS ones
-            if ($hasShipReceipt -or $gateSet.ContainsKey('ship')) {
-                if ($wlClassForGates -in @('feature','architecture-change')) {
-                    $requiredPhases = @('bootstrap','plan','implement','review','test','handoff')
-                } elseif ($wlClassForGates -eq 'hotfix') {
-                    $requiredPhases = @('bootstrap','plan','implement','review','test')
-                } elseif ($wlClassForGates -eq 'quick-win') {
-                    # H1: quick-win has real required phases — not an empty set
-                    $requiredPhases = @('bootstrap','plan','implement')
-                } elseif ($wlClassForGates -eq 'tiny-fix') {
-                    # tiny-fix is exempt from gate ceremony (AGENTS.md §tiny-fix fast path)
-                    $requiredPhases = @()
-                } else {
-                    # H1: fail-closed for unknown/misspelled classification — treat as feature
-                    $requiredPhases = @('bootstrap','plan','implement','review','test','handoff')
-                }
-                $missingPhases = $requiredPhases | Where-Object { -not $gateSet.ContainsKey($_) }
-                if ($missingPhases) {
-                    Write-Output "  incomplete gate receipts in $($wl.Name): missing $($missingPhases -join ',')"
+            # Gate order is checked once, after this loop, by check_gate_progression.py.
+            if (-not $script:PythonCommand) {
+                $missingReceipts = @(Get-MissingReceipts $content)
+                if ($missingReceipts.Count -gt 0) {
+                    Write-Output "  [fallback] incomplete gate receipts in $($wl.Name): missing $($missingReceipts -join ',')"
                     $gateProgressionIllegal++
-                }
-            }
-            # NOT READY reverse-edge check: re-review was skipped after NOT READY
-            if ($reviewNotReady -and ($gates | Where-Object { $_ -in @('test','handoff','ship') })) {
-                $badNext = ($gates | Where-Object { $_ -in @('test','handoff','ship') } | Select-Object -First 1)
-                Write-Output "  illegal gate progression in $($wl.Name): NOT_READY-review->$badNext (re-review skipped after NOT READY)"
-                $gateProgressionIllegal++
-            }
-            # Progression check requires 2+ gates; tiny-fix has no required phase sequence
-            if ($gates.Count -ge 2 -and $wlClassForGates -ne 'tiny-fix') {
-                for ($i = 1; $i -lt $gates.Count; $i++) {
-                    $prev = $gates[$i - 1]
-                    $curr = $gates[$i]
-                    $allowed = $legalTransitions[$prev]
-                    if (($null -ne $allowed) -and ($curr -notin $allowed)) {
-                        if ($curr -eq 'review' -and $hadNotReady) {
-                            # NOT-READY re-review reached PASS with no fresh implement PASS in
-                            # between (the reverse edge popped the prior implement, so ${prev}->review
-                            # is now the illegal edge). Still a FAIL — but name the exact remedy.
-                            Write-Output "  illegal gate progression in $($wl.Name): ${prev}->review (NOT READY re-review: add a fresh 'Gate: implement | Verdict: PASS' receipt for the fix BEFORE the re-review PASS -- review.md §Reverse Transition)"
-                        } else {
-                            Write-Output "  illegal gate progression in $($wl.Name): ${prev}->${curr}"
-                        }
-                        $gateProgressionIllegal++
-                        break
-                    }
-                }
-            }
-            # M10: stale-review — if most recent implement follows most recent review,
-            # test/handoff/ship without re-review = governance gap (test.md §reverse-edge)
-            # quick-win and tiny-fix treat review as optional — no re-review required.
-            # Unknown/H1 fail-closed classifications follow feature rules, so M10 applies.
-            if ($wlClassForGates -notin @('quick-win','tiny-fix')) {
-                $lastReviewIdx = -1
-                $lastImplIdx   = -1
-                for ($i = 0; $i -lt $gates.Count; $i++) {
-                    if ($gates[$i] -eq 'review')    { $lastReviewIdx = $i }
-                    if ($gates[$i] -eq 'implement') { $lastImplIdx   = $i }
-                }
-                if ($lastReviewIdx -ge 0 -and $lastImplIdx -gt $lastReviewIdx) {
-                    $postImpl = if ($lastImplIdx + 1 -lt $gates.Count) { $gates[($lastImplIdx + 1)..($gates.Count - 1)] } else { @() }
-                    $badNext = $postImpl | Where-Object { $_ -in @('test','handoff','ship') } | Select-Object -First 1
-                    if ($badNext) {
-                        Write-Output "  illegal gate progression in $($wl.Name): implement-after-review->$badNext (stale review — re-review required)"
-                        $gateProgressionIllegal++
-                    }
                 }
             }
         }
@@ -1624,15 +1498,24 @@ if (Test-Path -Path $worklogDir -PathType Container) {
         if ([string]::IsNullOrEmpty($wlClass)) {
             if ($content -match '(?m)^\|\s*(?:\*\*)?[Cc]lassification(?:\*\*)?\s*\|\s*`?([a-zA-Z][\w-]*)') { $wlClass = $Matches[1].Trim() }
         }
+        # (#233) The template ships this heading with body `none`, so the heading alone
+        # proves nothing: the section counts only when its body (minus blank lines and
+        # the template's `>` guidance) is non-empty and not `none`. Mirrors validate.sh.
+        $tgrRecorded = $false
+        $tgrMatch = [regex]::Match($content, '(?ims)^#+[ \t]+Test Gate Results[^\n]*\n(.*?)(?=^##?[ \t]|^---[ \t]*\r?$|\z)')
+        if ($tgrMatch.Success) {
+            $tgrBody = ($tgrMatch.Groups[1].Value -split "\r?\n" | Where-Object { $_.Trim() -and $_ -notmatch '^\s*>' }) -join ''
+            $tgrNorm = ($tgrBody -replace '[`.\s]', '').ToLowerInvariant()
+            $tgrRecorded = ($tgrNorm.Length -gt 0 -and $tgrNorm -ne 'none')
+        }
         if (($wlClass -eq 'feature' -or $wlClass -eq 'architecture-change') `
             -and ($content -match '(?i)Gate:\s*implement') `
-            -and ($content -notmatch '(?im)^#+\s+Test Gate Results')) {
-            # AC-6: current-branch at handoff/ship → escalate to FAIL; historical → WARN.
-            # Use gate-receipt presence only here ($wlPhaseForResume is set later in this loop iteration).
-            $atHandoffOrShip = ($content -match '(?i)Gate:\s*(handoff|ship)\s*\|[^|\r\n]*Verdict:\s*PASS')
-            if ($isCurrentBranch -and $atHandoffOrShip) {
+            -and (-not $tgrRecorded)) {
+            # AC-6: current-branch at ship → escalate to FAIL; otherwise WARN. A handoff may come before /test (slimmer-flow.md Rule 1).
+            $atShip = ($content -match '(?i)Gate:\s*ship\s*\|[^|\r\n]*Verdict:\s*PASS')
+            if ($isCurrentBranch -and $atShip) {
                 $currentBranchGateFail++
-                $currentBranchGateFailList.Add("  [Test Gate Results absent] $($wl.Name)")
+                $currentBranchGateFailList.Add("  [Test Gate Results absent or empty] $($wl.Name)")
             } else {
                 $testGateResultsMissing++
             }
@@ -1689,9 +1572,8 @@ if (Test-Path -Path $worklogDir -PathType Container) {
             }
         }
         # Finding 5 (MEDIUM): Handoff Resume Block completeness — required only
-        # once feature/architecture-change work reaches handoff/ship. The Work Log
-        # template's pre-handoff `Resume: none` placeholder is valid, and quick-win
-        # / hotfix paths are exempt from /handoff.
+        # when a feature/architecture-change log was handed over. Ship needs no
+        # handoff (slimmer-flow.md Rule 1), so `Resume: none` is valid at ship too.
         $wlPhaseForResume = ''
         $phaseM = [regex]::Match($content, '(?m)^-\s+\*?\*?Current Phase\*?\*?:\s*`?([A-Za-z][\w-]*)')
         if (-not $phaseM.Success) {
@@ -1699,8 +1581,8 @@ if (Test-Path -Path $worklogDir -PathType Container) {
         }
         if ($phaseM.Success) { $wlPhaseForResume = $phaseM.Groups[1].Value.ToLower() }
         $resumeRequired = (($wlClass -eq 'feature' -or $wlClass -eq 'architecture-change') -and
-            (($wlPhaseForResume -in @('handoff', 'ship')) -or
-             ($content -match '(?i)Gate:\s*(handoff|ship)\s*\|[^|\r\n]*Verdict:\s*PASS')))
+            (($wlPhaseForResume -eq 'handoff') -or
+             ($content -match '(?i)Gate:\s*handoff\s*\|[^|\r\n]*Verdict:\s*PASS')))
         if ($resumeRequired) {
             if ($content -notmatch '(?m)^## Resume') {
                 # AC-6: Resume section entirely absent when required.
@@ -1772,16 +1654,21 @@ if (Test-Path -Path $worklogDir -PathType Container) {
     }
     if ($gateEvidenceMissing -gt 0) {
         Add-Result -Level 'FAIL' -Message "work logs missing gate evidence receipts: $gateEvidenceMissing"
+        # #210: name the log and the expected line, not just a count.
+        foreach ($line in $gateEvidenceMissingList) { Write-Output $line }
+        Write-Output '  expected receipt line: - Gate: <phase> | Verdict: PASS | Classification: <tier> | Timestamp: <ISO>'
     } elseif ($worklogs.Count -gt 0 -and $legacyGateEvidenceMissing -eq 0) {
         Add-Result -Level 'PASS' -Message 'all active work logs have gate evidence receipts'
     }
     if ($legacyGateEvidenceMissing -gt 0) {
         Add-Result -Level 'WARN' -Message "legacy work logs missing gate evidence receipts: $legacyGateEvidenceMissing (created before $legacyGateEvidenceCutoff)"
     }
+    # ADR-006: order of gate receipts, one implementation for both validators.
+    if ($worklogs.Count -gt 0) {
+        Invoke-PythonCheck -Label 'gate evidence phase progression' -MissingPythonLevel 'WARN' -ScriptPath (Join-NormalPath $root '.agentcortex/tools/check_gate_progression.py') -Arguments @('--root', $root)
+    }
     if ($gateProgressionIllegal -gt 0) {
-        Add-Result -Level 'FAIL' -Message "work logs with illegal gate phase progression: $gateProgressionIllegal"
-    } elseif ($worklogs.Count -gt 0 -and $gateEvidenceMissing -eq 0 -and $legacyGateEvidenceMissing -eq 0) {
-        Add-Result -Level 'PASS' -Message 'gate evidence phase progression is legal'
+        Add-Result -Level 'FAIL' -Message "shipped work logs with missing gate receipts: $gateProgressionIllegal"
     }
     if ($phaseSummaryMissing -gt 0) {
         Add-Result -Level 'WARN' -Message "work logs missing Phase Summary section: $phaseSummaryMissing"
@@ -2046,7 +1933,9 @@ $phaseSummaryViolationList = New-Object System.Collections.Generic.List[string]
 if (Test-Path -Path $archiveDir -PathType Container) {
     # Exclude ship-history-*.md (#171) and global-lessons-archive*.md (#141):
     # neither is a Work Log; neither carries a '## Phase Summary' contract.
-    $archivedLogs = Get-ChildItem -Path $archiveDir -Filter '*.md' -File -Recurse -ErrorAction SilentlyContinue |
+    # Archive root only (no -Recurse): archive/work/ holds /handoff §6 compaction
+    # fragments, which are not Work Logs either (#186).
+    $archivedLogs = Get-ChildItem -Path $archiveDir -Filter '*.md' -File -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -notlike '.gitkeep*' -and $_.Name -notlike 'ship-history-*' -and $_.Name -notlike 'global-lessons-archive*' }
     foreach ($wl in $archivedLogs) {
         $content = Get-Content -Path $wl.FullName -Raw -Encoding utf8
@@ -2273,7 +2162,8 @@ if (Test-Path -Path $currentStatePath -PathType Leaf) {
     if ($csContent -match '(?ms)\*\*ADR Index\*\*:(.*?)(?=\n-\s*\*\*|\n##|\z)') {
         $adrIndexSection = $Matches[1]
     }
-    $indexedAdrPaths = @([regex]::Matches($adrIndexSection, '(?m)^\s*-\s+(\S.*?\.md)') | ForEach-Object { $_.Groups[1].Value.Trim() })
+    # Same rule as validate.sh: any ADR path in the section, also on the header line, in backticks or in a link (#254).
+    $indexedAdrPaths = @([regex]::Matches($adrIndexSection, '[^\s`(]+\.md') | ForEach-Object { $_.Value } | Where-Object { $_ -match 'ADR-' })
     $diskAdrFiles = @()
     foreach ($adrGlob in @('docs/adr/ADR-*.md', '.agentcortex/adr/ADR-*.md')) {
         $adrDir = Join-NormalPath $root ($adrGlob -replace '/ADR-\*\.md', '')
@@ -2733,7 +2623,9 @@ if ($specMissingFrontmatter -gt 0) {
     Add-Result -Level 'SKIP' -Message 'docs/specs/ status frontmatter -- no governed specs present (meta/_* and .gitkeep.md excluded)'
 }
 
-# ACX phase shim skill-existence check (parity with validate.sh)
+# ACX phase shim skill-resolution check (parity with validate.sh): an agentic-os
+# skill named under skills: must exist at .claude/skills/<name>/SKILL.md, the only
+# project path Claude Code resolves skills: from (backlog #249).
 $agentsDir = Join-NormalPath $root '.claude/agents'
 if (Test-Path -Path $agentsDir -PathType Container) {
     $shimSkillErrors = 0
@@ -2751,9 +2643,9 @@ if (Test-Path -Path $agentsDir -PathType Container) {
                     $skillName = $Matches[1].Trim()
                     $skillDir = Join-NormalPath $root ".agent/skills/$skillName"
                     if (Test-Path -Path $skillDir -PathType Leaf) {
-                        $skillBody = Join-NormalPath $root ".agents/skills/$skillName/SKILL.md"
+                        $skillBody = Join-NormalPath $root ".claude/skills/$skillName/SKILL.md"
                         if (-not (Test-Path -Path $skillBody -PathType Leaf)) {
-                            Write-Output "  shim skill missing SKILL.md: $skillName (referenced in $($shim.Name))"
+                            Write-Output "  shim skill not resolvable by Claude Code: $skillName (referenced in $($shim.Name); no .claude/skills/$skillName/SKILL.md)"
                             $shimSkillErrors++
                         }
                     }
@@ -2764,7 +2656,7 @@ if (Test-Path -Path $agentsDir -PathType Container) {
     if ($shimCount -eq 0) {
         Add-Result -Level 'SKIP' -Message 'acx phase shim skill check -- no acx-*.md shims found in .claude/agents/'
     } elseif ($shimSkillErrors -gt 0) {
-        Add-Result -Level 'FAIL' -Message "acx phase shim skill references are broken: $shimSkillErrors missing SKILL.md"
+        Add-Result -Level 'FAIL' -Message "acx phase shim skill references are broken: $shimSkillErrors not resolvable from .claude/skills/"
     } else {
         Add-Result -Level 'PASS' -Message "acx phase shim skill references are all valid ($shimCount shims checked)"
     }
@@ -2863,6 +2755,54 @@ if ($stWarnCount -gt 0) {
 }
 
 Write-Output ''
+# Do the entry files load the framework's rules? Twin of _acx_entry_state in validate.sh:
+# prints rules (names the routing index), import (pulls in AGENTS.md) or none.
+function Get-EntryState {
+    param([string]$Path)
+    # Always UTF-8, as the tools read it: ReadAllText would also decode UTF-16.
+    $text = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($Path)).TrimStart([char]0xFEFF)
+    if ($text.Contains('.agent/workflows/routing.md')) { return 'rules' }
+    $fence = ''
+    $width = 0
+    foreach ($line in ($text -split "`r?`n")) {
+        $m = [regex]::Match($line, '^[ \t]*(`{3,}|~{3,})(.*)$')
+        if ($m.Success) {
+            $run = $m.Groups[1].Value
+            $rest = $m.Groups[2].Value
+            if ($fence) {
+                if ($run[0] -eq $fence[0] -and $run.Length -ge $width -and $rest.Trim() -eq '') { $fence = '' }
+                continue
+            }
+            if ($run[0] -eq '~' -or -not $rest.Contains('`')) { $fence = "$($run[0])"; $width = $run.Length; continue }
+        }
+        if ($fence) { continue }
+        # Drop code spans: a backtick run up to the next run of the same length.
+        $line = [regex]::Replace($line, '(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)', '`')
+        if ($line -cmatch '(^|[ \t])@(\./)?AGENTS\.md([ \t]|$)') { return 'import' }
+    }
+    return 'none'
+}
+
+$entryNotice = @()
+$entryAgents = Join-NormalPath $root 'AGENTS.md'
+if ((Test-Path -LiteralPath $entryAgents -PathType Leaf) -and (Get-EntryState $entryAgents) -ne 'rules') {
+    if (Test-Path -LiteralPath "$entryAgents.acx-incoming" -PathType Leaf) {
+        $entryNotice += '  AGENTS.md (every tool): merge AGENTS.md.acx-incoming into it. Copy the ACX:SAFETY-FLOOR block word for word.'
+    } else {
+        $entryNotice += '  AGENTS.md (every tool): rename your file, re-run deploy, then add your text to the new AGENTS.md. Keep its ACX:SAFETY-FLOOR block word for word.'
+    }
+}
+foreach ($entryPair in @('CLAUDE.md (Claude Code)', 'GEMINI.md (Gemini)')) {
+    $entryFile = Join-NormalPath $root ($entryPair -split ' ')[0]
+    if ((Test-Path -LiteralPath $entryFile -PathType Leaf) -and (Get-EntryState $entryFile) -eq 'none') {
+        $entryNotice += "  ${entryPair}: Add this line to it: @AGENTS.md"
+    }
+}
+if ($entryNotice.Count -gt 0) {
+    Write-Output 'NOTE: governance is not active yet. These files are your own version and load none of the rules:'
+    $entryNotice | ForEach-Object { Write-Output $_ }
+    if ($entryNotice[0].StartsWith('  AGENTS.md')) { Write-Output '  The AGENTS.md FAILs above come from this.' }
+}
 Write-Output "Summary: pass=$($script:PassCount) warn=$($script:WarnCount) fail=$($script:FailCount) skip=$($script:SkipCount)"
 if ($script:FailCount -gt 0) {
     Write-Output 'Agentic OS integrity check failed'
@@ -2871,8 +2811,8 @@ if ($script:FailCount -gt 0) {
 
 # (#113) Reduced-assurance labeling (byte-parallel with validate.sh).
 # $script:PythonCommand is $null under -NoPython or when python is unavailable.
-# validate.ps1's gate-progression parser is native and still runs here, but the
-# python-only checks (spec-drift lint, eval coverage, token lifecycle, ...) did
+# A shipped log is still held to the receipts of its class, but the python-only
+# checks (order of the steps, spec-drift lint, eval coverage, ...) did
 # NOT — so a FAIL==0 run is still reduced-assurance and the top-line must say so.
 # Labeling only — exit stays 0 (not a new gate).
 if (-not $script:PythonCommand) {
@@ -2892,4 +2832,5 @@ finally {
     # (#175) Hand the caller's console state back exactly as found. Runs on the `exit 1`
     # path above as well -- PowerShell executes `finally` on exit and preserves the code.
     [Console]::OutputEncoding = $acxPreviousOutputEncoding
+    $env:PYTHONIOENCODING = $acxPreviousPythonIoEncoding
 }

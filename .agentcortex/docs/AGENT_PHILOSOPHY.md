@@ -38,7 +38,7 @@ Every document (specs, ADRs, guides, protocols) must be referenced by at least o
 
 ### P9. Scope Discipline
 
-Only solve the requested issue. Unauthorized refactoring is prohibited. If a larger issue is discovered during work, output a "Follow-up Issue" recommendation — do not silently expand scope. The cost of scope creep is always higher than the cost of a follow-up task.
+Only solve the requested issue; a gap in your own bug fix belongs to it. Unauthorized refactoring is prohibited. If a larger issue is discovered during work, output a "Follow-up Issue" recommendation — do not silently expand scope. The cost of scope creep is always higher than the cost of a follow-up task.
 
 ### P10. Explainability is the Highest Virtue
 
@@ -54,7 +54,7 @@ These principles are enforced by concrete mechanisms in the guardrails:
 |-----------|-------------|-----------|
 | **Confidence Gate** | AI self-assesses confidence before each step. <80% = STOP and ask. | `engineering_guardrails.md` §4.1 |
 | **2-Strike ESC** | Same bug fails after 2 patches = STOP patching, output diagnostics, defer to human. | `engineering_guardrails.md` §8.1 |
-| **Completion Guard** | Before claiming "done", AI self-checks: was handoff run? retro? evidence persisted? | `engineering_guardrails.md` §10.6 |
+| **Completion Guard** | Before claiming "done", AI self-checks: evidence persisted? retro? unfinished work handed over? | `engineering_guardrails.md` §10.6 |
 | **Spec Freezing** | Approved specs are FROZEN. AI cannot modify without explicit unfreeze approval. | `engineering_guardrails.md` §4.2 |
 | **Classification Escalation** | If mid-implementation scope grows beyond classification, AI must reclassify via `/decide`. | `engineering_guardrails.md` §10.1 |
 
