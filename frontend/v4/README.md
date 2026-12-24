@@ -16,7 +16,7 @@
 | 元件 | 說明 |
 | :--- | :--- |
 | `SniperCard` | 每支股票的主卡片，整合 ScoreBreakdown + PriceSignalChart + AIAnalyst |
-| `PriceSignalChart` | 90 天收盤價折線 + 訊號 ReferenceDot（⚡Squeeze / ✦KD 偏多 / ▲Vol Spike） |
+| `PriceSignalChart` | 90 天收盤價折線 + 訊號 ReferenceDot（⚡低波壓縮 / ✦KD 偏多 / ▲爆量） |
 | `ScoreBreakdown` | Rise Score 細項 + AI Probability count-up 動畫 (useCountUp hook) |
 | `ErrorBoundary` | 全站 Suspense 錯誤邊界，防止單一元件爆炸影響整頁 |
 | `useCachedApi` | SWR 風格快取 hook，含 generation counter 防競態 |

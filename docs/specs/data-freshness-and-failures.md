@@ -1,5 +1,5 @@
 ---
-status: draft
+status: shipped
 title: Data Freshness and Failures — Say What Could Not Be Read
 created: 2026-12-24
 primary_domain: api
@@ -72,6 +72,7 @@ Backtest and comparison
     says so; no other model takes its place. Testing an old version does not change the active one.
 19. Changing the parameters starts one run after the last change, not one per step. While results do not
     match the parameters on screen, the page says so.
+    A strategy that could not be saved, renamed or deleted is reported with the reason.
 
 Stock list
 

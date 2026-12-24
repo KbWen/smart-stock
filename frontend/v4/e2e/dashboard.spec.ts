@@ -8,7 +8,7 @@ import { test, expect } from '@playwright/test'
 
 test('dashboard loads successfully', async ({ page }) => {
     await page.goto('/')
-    await expect(page).toHaveTitle(/Smart Stock Selector/i)
+    await expect(page).toHaveTitle(/Smart Stock/)
 })
 
 test('renders three MarketStatusHeader cards', async ({ page }) => {

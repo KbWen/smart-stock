@@ -3,6 +3,7 @@ import { Check, Pencil, Star, Trash2, X } from 'lucide-react'
 import { SUGGESTED_DEFAULT_NAME, compareStrategies, useStrategies } from '../../hooks/useStrategies'
 import type { CompareResponse, StrategyParams } from '../../hooks/useStrategies'
 import { describeRequestError } from '../../lib/apiClient'
+import type { ApiError } from '../../lib/apiClient'
 import StrategyCompare from './StrategyCompare'
 
 const MAX_COMPARE = 4
@@ -14,6 +15,13 @@ interface StrategyLabProps {
 
 function summarize(params: StrategyParams): string {
     return `+${(params.target_gain * 100).toFixed(0)}% / -${(params.stop_loss * 100).toFixed(0)}% · ${params.holding_days}天 · 回溯${params.days_ago}日`
+}
+
+function describeStrategyError(err: unknown): string {
+    const status = (err as ApiError | null)?.status
+    if (status === 409) return '已經有同名的策略，請換一個名稱。'
+    if (status === 404) return '這個策略已經不存在，請重新整理頁面。'
+    return describeRequestError(err)
 }
 
 const StrategyLab: React.FC<StrategyLabProps> = ({ currentParams }) => {
@@ -59,7 +67,7 @@ const StrategyLab: React.FC<StrategyLabProps> = ({ currentParams }) => {
             await createStrategy(trimmed, currentParams)
             setName('')
         } catch (e) {
-            setSaveError(e instanceof Error ? e.message : '儲存失敗')
+            setSaveError(`策略沒有儲存。${describeStrategyError(e)}`)
         } finally {
             setSaving(false)
         }
@@ -81,7 +89,17 @@ const StrategyLab: React.FC<StrategyLabProps> = ({ currentParams }) => {
             await updateStrategy(id, { name: trimmed })
             setEditingId(null)
         } catch (e) {
-            setRowError(e instanceof Error ? e.message : '改名失敗')
+            setRowError(`名稱沒有更改。${describeStrategyError(e)}`)
+        }
+    }
+
+    const handleDelete = async (id: number): Promise<void> => {
+        setRowError(null)
+        try {
+            await deleteStrategy(id)
+            setSelected((prev) => prev.filter((x) => x !== id))
+        } catch (e) {
+            setRowError(`策略沒有刪除。${describeStrategyError(e)}`)
         }
     }
 
@@ -214,7 +232,7 @@ const StrategyLab: React.FC<StrategyLabProps> = ({ currentParams }) => {
                                         </button>
                                         <button
                                             type="button"
-                                            onClick={() => void deleteStrategy(s.id)}
+                                            onClick={() => void handleDelete(s.id)}
                                             aria-label={`刪除 ${s.name}`}
                                             className="text-dark-muted transition-colors hover:text-red-400"
                                         >

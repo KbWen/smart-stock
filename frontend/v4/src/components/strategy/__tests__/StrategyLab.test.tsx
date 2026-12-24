@@ -89,3 +89,31 @@ describe('StrategyLab — comparison that did not run', () => {
         expect(screen.queryByRole('alert')).toBeNull()
     })
 })
+
+describe('StrategyLab — a change that the server refused', () => {
+    const refused = (status: number) => Object.assign(new Error('English server text'), { status })
+
+    it('says that a strategy was not deleted', async () => {
+        deleteStrategy.mockRejectedValueOnce(refused(500))
+        render(<StrategyLab currentParams={PARAMS} />)
+        fireEvent.click(screen.getByLabelText('刪除 Tight'))
+        expect(await screen.findByText(/策略沒有刪除。伺服器發生錯誤（500）/)).toBeTruthy()
+    })
+
+    it('says in Chinese that a name is taken', async () => {
+        createStrategy.mockRejectedValueOnce(refused(409))
+        render(<StrategyLab currentParams={PARAMS} />)
+        fireEvent.change(screen.getByPlaceholderText(/為目前參數命名/), { target: { value: 'Tight' } })
+        fireEvent.click(screen.getByText('儲存目前參數'))
+        expect(await screen.findByText(/已經有同名的策略/)).toBeTruthy()
+        expect(screen.queryByText(/English server text/)).toBeNull()
+    })
+
+    it('takes a deleted strategy out of the comparison', async () => {
+        render(<StrategyLab currentParams={PARAMS} />)
+        fireEvent.click(screen.getByLabelText('選取 Tight 進行比較'))
+        expect(screen.getByText('比較所選（1/4）')).toBeTruthy()
+        fireEvent.click(screen.getByLabelText('刪除 Tight'))
+        expect(await screen.findByText('比較所選（0/4）')).toBeTruthy()
+    })
+})

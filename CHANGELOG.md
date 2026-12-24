@@ -59,6 +59,7 @@ minute and the rest arrives as a number. Without the variable nothing is sent, a
   old prices used to look like fresh data.
 - An idle dashboard no longer sends dozens of requests a second.
 - Another stock or other backtest settings never show the numbers of the ones before.
+- A strategy that could not be deleted is reported; nothing happened on the page before.
 - "KD 黃金交叉" is now **"KD 偏多"**. It marks every day with K above D and K below 80, which is a state: in 90
   days of 2330 it was on for 33 days, with 9 actual crosses. The value has not changed.
 
