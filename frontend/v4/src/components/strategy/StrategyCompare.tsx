@@ -50,6 +50,9 @@ const COMPARE_METRICS: MetricDef[] = [
     },
 ]
 
+// Without an error_code the backtest crashed or ran out of time, and `error` is a fixed English text.
+const NO_REASON = '回測執行時發生錯誤或逾時，請稍後再試。'
+
 function readMetric(summary: CompareSummary | null, def: MetricDef): string {
     if (!summary) return '—'
     let value = summary[def.key]
@@ -158,7 +161,7 @@ const StrategyCompare: React.FC<StrategyCompareProps> = ({ results, context, onC
                                                 className="min-w-[8rem] border-l border-dark-border/40 bg-dark-bg/40 p-2 text-right align-top text-xs text-dark-muted"
                                             >
                                                 <div className="font-semibold text-dark-text">回測失敗</div>
-                                                <div className="mt-1 leading-relaxed">{r.error || '伺服器沒有說明原因。'}</div>
+                                                <div className="mt-1 leading-relaxed">{r.error_code && r.error ? r.error : NO_REASON}</div>
                                             </td>
                                         ) : null
                                     }

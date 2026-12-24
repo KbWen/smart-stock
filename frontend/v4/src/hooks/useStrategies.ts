@@ -52,9 +52,9 @@ export interface CompareResultOk {
 export interface CompareResultError {
     id: number
     name: string
-    /** Why this strategy has no numbers, in plain Chinese; `error_code` is the token behind it. */
+    /** Why this strategy has no numbers: written for the user only when there is an `error_code`. */
     error?: string
-    error_code?: string
+    error_code?: string | null
 }
 
 export type CompareResult = CompareResultOk | CompareResultError
