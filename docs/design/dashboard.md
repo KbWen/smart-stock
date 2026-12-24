@@ -29,7 +29,7 @@ follows below the list.
 | :--- | :--- |
 | Price date known | `股價日期 2026-12-23` |
 | Price date missing (old server, empty database) | `股價日期 —`, and no judgement about old data |
-| A newer weekday session has closed (14:00 Taiwan time) | yellow line: 股價停在 …，之後已有交易日收盤 |
+| A newer weekday session has closed (14:00 Taiwan time) | yellow line: 股價更新至 …，之後已有新的交易日 |
 | Scores calculated today from old prices | still old: only the price date decides |
 | Reload failed, earlier values on screen | red line: 重新載入失敗，畫面上是先前的資料 |
 

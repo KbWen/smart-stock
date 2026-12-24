@@ -124,8 +124,7 @@ export interface Arrangement {
 
 function changeAt(direction: 'down' | 'up', price: number, name: string): string {
     const move = direction === 'down' ? '跌到' : '漲到'
-    const beyond = direction === 'down' ? '或更低' : '或更高'
-    return `均線不變時，收盤${move} ${formatPrice(price)}（${name}）${beyond}，這句話就不成立。`
+    return `均線不變時，收盤${move} ${formatPrice(price)}（${name}），就會改變目前的排列。`
 }
 
 /**
@@ -171,7 +170,7 @@ export function describeArrangement(close: number, ma20: number | null, ma60: nu
     const [upper, lower] = ma20 > ma60 ? [month, quarter] : [quarter, month]
     return {
         statement: `收盤介於兩條均線之間：低於${upper}、高於${lower}。`,
-        change: `均線不變時，收盤漲到${upper}或跌到${lower}，這句話就不成立。`,
+        change: `均線不變時，收盤漲到${upper}或跌到${lower}，就會改變目前的排列。`,
     }
 }
 

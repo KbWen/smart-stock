@@ -1,6 +1,6 @@
 # Contributing to Smart Stock Selector
 
-Thank you for your interest in contributing to the Smart Stock Selector (Sniper V4.1)! This document outlines the process for contributing code and the standards we expect.
+Thank you for your interest in contributing to the Smart Stock Selector! This document outlines the process for contributing code and the standards we expect.
 
 ## Development Workflow
 

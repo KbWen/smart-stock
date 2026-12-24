@@ -116,7 +116,7 @@ describe('KeyLevels', () => {
         const section = await panel()
         expect(section).toHaveTextContent('截至 2026-06-18')
         expect(section).toHaveTextContent('收盤在月線與季線之上，且月線高於季線。')
-        expect(section).toHaveTextContent('均線不變時，收盤跌到 985.25（月線）或更低，這句話就不成立。')
+        expect(section).toHaveTextContent('均線不變時，收盤跌到 985.25（月線），就會改變目前的排列。')
 
         const rows = within(section).getAllByRole('row').map((row) => textOf(row).replace(/ +/g, ' '))
         expect(rows).toEqual([
@@ -132,7 +132,7 @@ describe('KeyLevels', () => {
         expect(section).toHaveTextContent('20 日均量的 1.3 倍')
         expect(section).not.toHaveTextContent('爆量')
         expect(section).not.toHaveTextContent('資料不足')
-        expect(section).toHaveTextContent('不保證守得住')
+        expect(section).toHaveTextContent('股價可能突破或跌破')
         expect(section).toHaveTextContent('除權息缺口')
     })
 
@@ -161,10 +161,10 @@ describe('KeyLevels', () => {
         render(<KeyLevels ticker="2330" />)
 
         const section = await panel()
-        expect(section).toHaveTextContent('還不能比較收盤與均線。')
+        expect(section).toHaveTextContent('無法比較收盤價與均線。')
         const missing = (needed: number) => `資料不足，需 ${needed} 日，現有 12 日`
         for (const [label, needed] of [
-            ['上方最近', 20], ['下方最近', 20], ['平常一天波動', 14], ['最近一日成交量', 20], ['近一年位置', 240],
+            ['上方最近', 20], ['下方最近', 20], ['平均每日波動', 14], ['最近一日成交量', 20], ['近一年位置', 240],
             ['月線 20 日', 20], ['季線 60 日', 60], ['年線 240 日', 240], ['近 20 日', 21], ['近 60 日', 61],
         ] as const) {
             expect(textOf(cell(section, label)), label).toBe(`${label}${missing(needed)}`)
@@ -198,7 +198,7 @@ describe('KeyLevels', () => {
         const section = await panel()
         expect(cell(section, '上方最近')).toHaveTextContent('沒有，近一年價格沒有變動')
         expect(cell(section, '近一年位置')).toHaveTextContent('近一年價格沒有變動')
-        expect(cell(section, '平常一天波動')).toHaveTextContent('近 14 日沒有波動')
+        expect(cell(section, '平均每日波動')).toHaveTextContent('近 14 日沒有波動')
         expect(cell(section, '最近一日成交量')).toHaveTextContent('近 20 日沒有可比較的成交量')
         expect(section).not.toHaveTextContent('資料不足')
     })

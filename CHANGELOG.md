@@ -1,5 +1,14 @@
 # Changelog
 
+## [Plain wording] - 2026-12-24
+
+The two READMEs now follow the order of use: features, installation, price updates, training a model,
+limitations. Maintenance details live in `docs/WORKFLOW.md` only. The whitepaper and the glossary no longer
+promise "high-probability" setups and describe the default labels (multiples of ATR).
+
+The key levels panel and the notices about old prices use common terms, for example 平均每日波動 for the
+average true range. No number and no rule changed.
+
 ## [Key levels of a stock] - 2026-12-24
 
 The detail card of a stock has a new panel, **價位重點**. It answers what one asks first about a chart:

@@ -113,18 +113,18 @@ describe('Dashboard — freshness and sync result', () => {
         expect(screen.getByText('股價日期 2026-06-19')).toBeInTheDocument()
         expect(screen.getByText('分數計算於 2026-06-20 10:00')).toBeInTheDocument()
         expect(screen.queryByText(/未知/)).not.toBeInTheDocument()
-        expect(screen.queryByText(/股價停在/)).not.toBeInTheDocument()
+        expect(screen.queryByText(/股價更新至/)).not.toBeInTheDocument()
     })
 
     it('shows a dash and no judgement when the price date is missing', () => {
         show({ priceDate: undefined })
         expect(screen.getByText('股價日期 —')).toBeInTheDocument()
-        expect(screen.queryByText(/股價停在/)).not.toBeInTheDocument()
+        expect(screen.queryByText(/股價更新至/)).not.toBeInTheDocument()
     })
 
     it('says that prices are old', () => {
         show({ isPriceOld: true })
-        expect(screen.getByText(/股價停在 2026-06-19，之後已有交易日收盤/)).toBeInTheDocument()
+        expect(screen.getByText(/股價更新至 2026-06-19，之後已有新的交易日/)).toBeInTheDocument()
     })
 
     it.each([

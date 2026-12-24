@@ -122,7 +122,7 @@ const Dashboard: React.FC = () => {
                     {isPriceOld && !syncStatus.isSyncing && (
                         <div className="flex items-center gap-2 bg-yellow-500/10 px-4 py-2 text-xs text-yellow-400">
                             <AlertTriangle size={14} className="shrink-0" />
-                            股價停在 {formatDate(priceDate)}，之後已有交易日收盤，下面的分數不是最新行情（國定假日休市時可忽略）。
+                            股價更新至 {formatDate(priceDate)}，之後已有新的交易日，以下分數以該日股價計算（國定假日休市時可忽略）。
                         </div>
                     )}
                     <ErrorBoundary>

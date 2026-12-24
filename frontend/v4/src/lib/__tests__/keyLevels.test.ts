@@ -15,8 +15,8 @@ import {
 } from '../keyLevels'
 import type { KeyLevelsData, PriceRange } from '../keyLevels'
 
-const down = (price: string, name: string) => `均線不變時，收盤跌到 ${price}（${name}）或更低，這句話就不成立。`
-const up = (price: string, name: string) => `均線不變時，收盤漲到 ${price}（${name}）或更高，這句話就不成立。`
+const down = (price: string, name: string) => `均線不變時，收盤跌到 ${price}（${name}），就會改變目前的排列。`
+const up = (price: string, name: string) => `均線不變時，收盤漲到 ${price}（${name}），就會改變目前的排列。`
 
 describe('describeArrangement', () => {
     // close, 20-day average, 60-day average: every order, equality included.
@@ -27,8 +27,8 @@ describe('describeArrangement', () => {
         [90, 100, 110, '收盤在月線與季線之下，且月線低於季線。', up('100', '月線')],
         [90, 110, 100, '收盤在月線與季線之下，但月線高於季線。', up('100', '季線')],
         [90, 100, 100, '收盤在月線與季線之下，且月線與季線相同。', up('100', '月線與季線')],
-        [105, 110, 100, '收盤介於兩條均線之間：低於月線、高於季線。', '均線不變時，收盤漲到月線或跌到季線，這句話就不成立。'],
-        [105, 100, 110, '收盤介於兩條均線之間：低於季線、高於月線。', '均線不變時，收盤漲到季線或跌到月線，這句話就不成立。'],
+        [105, 110, 100, '收盤介於兩條均線之間：低於月線、高於季線。', '均線不變時，收盤漲到月線或跌到季線，就會改變目前的排列。'],
+        [105, 100, 110, '收盤介於兩條均線之間：低於季線、高於月線。', '均線不變時，收盤漲到季線或跌到月線，就會改變目前的排列。'],
         [100, 100, 90, '收盤與月線相同，高於季線。', null],
         [100, 100, 110, '收盤與月線相同，低於季線。', null],
         [100, 90, 100, '收盤與季線相同，高於月線。', null],

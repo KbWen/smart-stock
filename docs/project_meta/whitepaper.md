@@ -27,15 +27,16 @@ Utilizes Moving Average ribbons (SMA20, SMA60). Full points are awarded when the
 
 The V4 engine moves beyond a single classifier to an **Ensemble Voting** architecture, increasing stability and reducing prediction variance.
 
-Unlike "black box" models, our Sniper Model is trained with a specific exit strategy: **3:1 Risk/Reward**. It also incorporates the heuristic **Rise Score** (Trend, Momentum, Volatility) as direct features to guide the ensemble with technical expertise.
+The model is trained against an explicit exit rule (see the labels below), so what it learns can be stated in one sentence. It also incorporates the heuristic **Rise Score** (Trend, Momentum, Volatility) as direct features to guide the ensemble with technical expertise.
 
 ### Target Labeling (3-Class System)
 
-We label outcomes into three categories (within **20 trading days**):
+We label outcomes into three categories (within **20 trading days**). By default (`LABEL_MODE=atr`) the
+three barriers are multiples of the stock's own ATR(14); `LABEL_MODE=fixed` uses fixed percentages:
 
-1. **Strong Buy (Class 2)**: Price reaches **+15%** gain BEFORE hitting a **-5%** stop loss.
-2. **Buy (Class 1)**: Price reaches **+10%** gain BEFORE hitting a **-5%** stop loss (but doesn't reach +15%).
-3. **Hold/Loss (Class 0)**: Any other scenario (hits stop loss first, or fails to reach +10% within 20 days).
+1. **Strong Buy (Class 2)**: Price reaches the upper barrier (**3.0x ATR**, fixed: +15%) BEFORE the stop (**1.5x ATR**, fixed: -5%).
+2. **Buy (Class 1)**: Price reaches the lower barrier (**1.8x ATR**, fixed: +10%) BEFORE the stop, but not the upper one.
+3. **Hold/Loss (Class 0)**: Any other scenario (hits the stop first, or reaches no barrier within 20 days).
 
 * **Ensemble Learning (V4)**: 結合三種異質模型，採 **等權重投票法 (Equal Weighting 1/3 each)**：
   * **GradientBoosting**: 專注於殘差學習，捕捉複雜的非線性趨勢。
@@ -57,10 +58,10 @@ To ensure strategy consistency and reproducibility, the system implements a stri
 
 ```mermaid
 graph LR
-    subgraph "Sniper Conditions (20 Days)"
-    Price[Current Price] --> Strong["Strong Buy: +15%"]
-    Price --> Buy["Buy: +10%"]
-    Price --> Stop["Stop: -5% (Loss/Hold)"]
+    subgraph "Sniper Conditions (20 Days, default labels)"
+    Price[Current Price] --> Strong["Strong Buy: 3.0x ATR"]
+    Price --> Buy["Buy: 1.8x ATR"]
+    Price --> Stop["Stop: 1.5x ATR (Loss/Hold)"]
     end
     
     subgraph "Ensemble V4 Consensus"
@@ -103,4 +104,4 @@ Against overfitting and temporal leakage — **survivorship bias is NOT among th
 
 ## 5. Conclusion
 
-The Smart Stock Selector does not aim to trade often; it aims to trade **well**. By filtering for high-probability setups where the math of the "Sniper Strategy" is in the user's favor, it provides a disciplined framework for successful swing trading.
+The Smart Stock Selector shows where a stock stands and makes the rules behind its scores visible. It does not claim an edge: no trained model ships with it, a weak model is labelled as weak on the page, and section 4 names the biases that remain. It is a tool for research and learning, not investment advice.

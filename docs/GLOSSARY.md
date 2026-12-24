@@ -4,7 +4,7 @@
 
 ### Sniper Strategy
 
-A high-probability trading strategy targeting a **Risk/Reward Ratio of 3:1** or better. The goal is to identify stocks that have a high likelihood of rising +15% before falling -5%.
+The name of the rule that the AI model is trained on: does the price reach its target before its stop within 20 trading days? By default both distances follow the stock's own volatility (3.0x and 1.5x ATR); `LABEL_MODE=fixed` uses +15% and -5%. The rule says what the model looks for, not how often it is right.
 
 ### Rise Score (Technical Launch Score)
 
